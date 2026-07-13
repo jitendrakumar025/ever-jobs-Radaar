@@ -1,3 +1,7 @@
+// Nkparam deliberately excluded — it's a signed, timestamp-bound token that
+// must be generated fresh per request (see naukri.crypto.ts's
+// generateNkparam()), not a static header. A hardcoded value here always
+// eventually 406s ("recaptcha required") once stale.
 export const NAUKRI_HEADERS: Record<string, string> = {
   authority: 'www.naukri.com',
   accept:
@@ -7,8 +11,6 @@ export const NAUKRI_HEADERS: Record<string, string> = {
   'upgrade-insecure-requests': '1',
   appid: '109',
   systemid: 'Naukri',
-  Nkparam:
-    'Ppy0YK9uSHqPtG3bEejYc04RTpUN2CjJOrqA68tzQt0SKJHXZKzz9M8cZtKLVkoOuQmfe4cTb1r2CwfHaxW5Tg==',
   'user-agent':
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
 };

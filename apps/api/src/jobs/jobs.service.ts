@@ -101,9 +101,17 @@ export class JobsService implements OnModuleInit {
         // Resolve retry policy for this source
         const globalRetry = this.configService.get('retry');
         const perSourceRetry = globalRetry.perSource?.[site] || {};
-        
+
+        // DEFAULT_PROXIES (config.proxy.defaults) is a fallback pool used
+        // only when the caller didn't specify its own `proxies` for this
+        // request — sites that already work unproxied (the vast majority)
+        // aren't forced through it just because it's configured.
+        const proxyDefaults: string[] = this.configService.get('proxy')?.defaults ?? [];
+        const proxies = input.proxies?.length ? input.proxies : (proxyDefaults.length ? proxyDefaults : undefined);
+
         const scraperInput = new ScraperInputDto({
           ...input,
+          proxies,
           retries: input.retries ?? perSourceRetry.retries ?? globalRetry.defaultRetries,
           retryDelay: input.retryDelay ?? perSourceRetry.delayMs ?? globalRetry.defaultDelayMs,
           retryBackoff: input.retryBackoff ?? perSourceRetry.backoff ?? globalRetry.defaultBackoff,

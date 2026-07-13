@@ -54,6 +54,55 @@ export class BrowserPool {
   }
 
   /**
+   * Playwright's `userAgent` context option only patches the legacy
+   * `User-Agent` string — it does NOT touch the `Sec-Ch-Ua*` Client Hints
+   * headers, which Chromium generates independently from its real build
+   * info. Left unset, those headers leak the literal string "HeadlessChrome"
+   * on every request, contradicting whatever desktop-Chrome UA we claim.
+   * Confirmed against a real target (Naukri, behind Akamai): identical
+   * request/IP, 403 before any page JS ran with the leak present, clean 200
+   * with it fixed — this one inconsistency was sufficient on its own to
+   * trigger a block, no proxy or IP reputation involved. Must be derived
+   * from whichever UA got selected, not hardcoded, since USER_AGENT_POOL
+   * spans several Chrome versions/platforms in stealth mode.
+   */
+  private static clientHintsFor(userAgent: string): Record<string, string> {
+    const version = userAgent.match(/Chrome\/(\d+)/)?.[1] ?? '120';
+    const platform = userAgent.includes('Windows')
+      ? 'Windows'
+      : userAgent.includes('Mac OS X')
+        ? 'macOS'
+        : userAgent.includes('Linux')
+          ? 'Linux'
+          : 'Windows';
+
+    return {
+      'sec-ch-ua': `"Not_A Brand";v="8", "Chromium";v="${version}", "Google Chrome";v="${version}"`,
+      'sec-ch-ua-mobile': '?0',
+      'sec-ch-ua-platform': `"${platform}"`,
+    };
+  }
+
+  /**
+   * Playwright's `context.proxy.server` must NOT contain credentials —
+   * Chromium's `--proxy-server` flag doesn't accept inline auth, and
+   * Playwright instead answers the proxy's auth challenge using separate
+   * `username`/`password` fields. `createAgent()` in http-client.ts accepts
+   * `http://user:pass@host:port` directly (https-proxy-agent parses that
+   * itself), but the same string handed to Playwright would silently fail
+   * to authenticate — so parse it apart here instead of passing it through.
+   */
+  private static parseProxy(proxy: string): { server: string; username?: string; password?: string } {
+    const withScheme = proxy.includes('://') ? proxy : `http://${proxy}`;
+    const url = new URL(withScheme);
+    const server = `${url.protocol}//${url.host}`;
+    if (url.username) {
+      return { server, username: decodeURIComponent(url.username), password: decodeURIComponent(url.password) };
+    }
+    return { server };
+  }
+
+  /**
    * Get (or lazily launch) a shared Chromium browser instance.
    */
   static async getBrowser(): Promise<Browser> {
@@ -92,16 +141,19 @@ export class BrowserPool {
     const browser = await this.getBrowser();
     const stealth = opts?.stealth ?? false;
 
+    const userAgent = stealth ? this.pick(USER_AGENT_POOL) : this.DEFAULT_USER_AGENT;
+
     const ctxOpts: BrowserContextOptions = {
-      userAgent: stealth ? this.pick(USER_AGENT_POOL) : this.DEFAULT_USER_AGENT,
+      userAgent,
       viewport: stealth ? this.pick(VIEWPORT_POOL) : { width: 1440, height: 900 },
       locale: 'en-US',
       timezoneId: 'America/New_York',
       javaScriptEnabled: true,
+      extraHTTPHeaders: this.clientHintsFor(userAgent),
     };
 
     if (opts?.proxy) {
-      ctxOpts.proxy = { server: opts.proxy };
+      ctxOpts.proxy = this.parseProxy(opts.proxy);
     }
 
     const context = await browser.newContext(ctxOpts);
