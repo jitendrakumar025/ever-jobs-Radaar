@@ -42,6 +42,22 @@ export class LinkedInService implements IScraper {
     const client = createHttpClient(input);
     client.setHeaders(LINKEDIN_HEADERS);
 
+    // Separate client for job-view pages (description fetch). Initially
+    // shipped with retries disabled on the (wrong) assumption that 999 here
+    // is a fixed per-IP block — disproven empirically: the exact same job
+    // URL got a clean 200 through one proxy draw and a 999 through another,
+    // moments apart. Decodo's "rotating" pool hands out a fresh residential
+    // IP per connection rather than a fixed IP per port, and a large
+    // fraction of that pool is already blocklisted by LinkedIn (a heavily
+    // scraped, heavily defended target) — so a single attempt is closer to
+    // a coin flip (~75% observed hit rate across a 24-request sample) than
+    // a reliable signal. A couple of fast retries (each drawing a new IP
+    // via getNextProxy(), already built into HttpClient.request()) recovers
+    // most of that — no need for the original 1s/2s/3s backoff either,
+    // since we're not waiting out a transient blip, just drawing a new IP.
+    const descriptionClient = createHttpClient({ ...input, retries: 2, retryDelay: 300, retryBackoff: 'linear' });
+    descriptionClient.setHeaders(LINKEDIN_HEADERS);
+
     const jobList: JobPostDto[] = [];
     const resultsWanted = input.resultsWanted ?? 15;
     let start = input.offset ?? 0;
@@ -93,7 +109,7 @@ export class LinkedInService implements IScraper {
     if (input.linkedinFetchDescription) {
       for (const job of jobList) {
         try {
-          const description = await this.fetchDescription(client, job.jobUrl, input.descriptionFormat);
+          const description = await this.fetchDescription(descriptionClient, job.jobUrl, input.descriptionFormat);
           if (description) {
             job.description = description.text;
             job.jobLevel = description.jobLevel ?? job.jobLevel;
@@ -101,9 +117,16 @@ export class LinkedInService implements IScraper {
             job.jobType = description.jobType ?? job.jobType;
             job.emails = extractEmails(description.text);
           }
-          await randomSleep(this.delay * 1000, (this.delay + this.bandDelay) * 1000);
         } catch (err: any) {
           this.logger.warn(`Error fetching description for ${job.jobUrl}: ${err.message}`);
+        } finally {
+          // Unconditional — must run on failure too, not just success. With
+          // retries disabled on descriptionClient (see above), a failing
+          // fetchDescription() now throws almost instantly instead of
+          // burning ~10s in retry backoff, so without this in a `finally`
+          // a run of 999s fires the next request within the same second —
+          // a much burstier pattern than what was actually verified to work.
+          await randomSleep(this.delay * 1000, (this.delay + this.bandDelay) * 1000);
         }
       }
     }

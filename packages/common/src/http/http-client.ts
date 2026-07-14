@@ -48,8 +48,15 @@ export class HttpClient {
     this.client = axios.create({
       timeout: (options.timeout ?? 60) * 1000,
       headers: {
+        // `||` not `??` — an empty string (a real value the API schema
+        // accepts, e.g. a client sending userAgent: "" instead of omitting
+        // it) must fall back too, not be sent as a literal blank
+        // User-Agent header. Confirmed as the actual root cause of LinkedIn
+        // 999s on every request that had this field set to "" — nothing to
+        // do with proxies, which is where debugging initially (wrongly)
+        // focused.
         'User-Agent':
-          options.userAgent ??
+          options.userAgent ||
           'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       },
       // Accept self-signed certs if caCert is configured
@@ -117,6 +124,9 @@ export class HttpClient {
       const agent = this.createAgent(proxy);
       config.httpAgent = agent;
       config.httpsAgent = agent;
+      this.logger.debug(`Using proxy ${proxy.replace(/\/\/.*@/, '//***@')} for ${config.url}`);
+    } else {
+      this.logger.debug(`No proxy configured for ${config.url}`);
     }
 
     let lastError: Error | null = null;
