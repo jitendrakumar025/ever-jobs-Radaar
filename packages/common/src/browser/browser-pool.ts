@@ -34,9 +34,16 @@ export class BrowserPool {
   private static launching: Promise<Browser> | null = null;
   private static readonly logger = new Logger(BrowserPool.name);
 
-  /** Default Chromium launch options. */
+  /**
+   * Default Chromium launch options.
+   * `channel: 'chrome'` drives a real Google Chrome binary instead of
+   * Playwright's bundled Chromium — part of the patchright fingerprint fix
+   * below (see getBrowser()); a real Chrome build avoids fingerprint
+   * differences bundled Chromium exposes.
+   */
   private static readonly DEFAULT_OPTS: LaunchOptions = {
     headless: process.env.PLAYWRIGHT_HEADLESS !== 'false',
+    channel: 'chrome',
     args: [
       '--disable-blink-features=AutomationControlled',
       '--no-sandbox',
@@ -114,9 +121,27 @@ export class BrowserPool {
     this.launching = (async () => {
       try {
         this.logger.log('Launching headless Chromium…');
-        // Dynamic import — playwright may not be installed in all environments
-        const { chromium } = await import('playwright');
-        const browser = await chromium.launch(this.DEFAULT_OPTS);
+
+        // Vanilla Playwright issues the CDP `Runtime.enable` command on
+        // every session, which leaks a detectable `Runtime.consoleAPICalled`
+        // side-channel — Cloudflare (and DataDome) fingerprint this
+        // specifically, independent of IP reputation. Confirmed live
+        // against Glassdoor: identical requests through a fresh residential
+        // proxy still 403'd, which rules out IP-only detection and points
+        // at this protocol-level leak instead. `patchright` is Playwright's
+        // own source patched to avoid `Runtime.enable` (isolated execution
+        // contexts instead) and to strip remaining automation flags — see
+        // github.com/Kaliiiiiiiiii-Vinyzu/patchright-nodejs. Left the
+        // original `playwright` import commented rather than deleted in
+        // case patchright regresses on a site that worked fine before.
+        // const { chromium } = await import('playwright');
+        const { chromium } = await import('patchright');
+        // patchright is a source-level patch of playwright, API-identical
+        // but shipping its own (structurally near-identical, nominally
+        // distinct) .d.ts — cast at this single boundary so every consumer
+        // of BrowserPool.getPage()/getBrowser() keeps typing against
+        // `playwright`'s Browser/Page without needing any changes.
+        const browser = (await chromium.launch(this.DEFAULT_OPTS)) as unknown as Browser;
         this.browser = browser;
         this.logger.log('Chromium launched');
         return browser;

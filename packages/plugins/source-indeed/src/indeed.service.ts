@@ -1,6 +1,8 @@
-﻿import { SourcePlugin } from '@ever-jobs/plugin';
+import { SourcePlugin } from '@ever-jobs/plugin';
 
 import { Injectable, Logger } from '@nestjs/common';
+import axios from 'axios';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import * as cheerio from 'cheerio';
 import { fetch as impersonateFetch } from 'wreq-js';
 import {
@@ -17,15 +19,14 @@ import {
   getJobTypeFromString,
 } from '@ever-jobs/models';
 import {
-  createHttpClient,
   IndeedException,
   markdownConverter,
   plainConverter,
   extractEmails,
   randomSleep,
 } from '@ever-jobs/common';
-import { INDEED_HEADERS, JOB_SEARCH_QUERY } from './indeed.constants';
-import { getJobType, getCompensation, isJobRemote } from './indeed.utils';
+import { INDEED_HEADERS, buildFiltersFragment, buildIndeedSearchQuery, getJobTypeAttributeKey } from './indeed.constants';
+import { getJobType, getCompensation, isJobRemote, formatIndustry } from './indeed.utils';
 
 @SourcePlugin({
   site: Site.INDEED,
@@ -39,80 +40,79 @@ export class IndeedService implements IScraper {
   private readonly bandDelay = 5;
   private readonly htmlPageSize = 10;
 
+  // GraphQL is now the default path — a prior "hard-blocked regardless of
+  // IP or TLS fingerprint" conclusion was wrong. Confirmed live via a
+  // working reference scraper hitting this exact endpoint: three request-
+  // shape bugs, not a real block — (1) our api-key was corrupted/mistyped
+  // past its shared prefix vs the reference's key, (2) the `indeed-app-info`
+  // header (which identifies the request as the iOS Indeed App the key is
+  // reverse-engineered from) was missing entirely, (3) the query used a
+  // made-up schema (`employer.companyProfile.*`, a top-level `fromage`
+  // argument) that GraphQL validation rejects — see indeed.constants.ts.
+  // Once fixed, plain axios (no TLS impersonation, no proxy) got real data
+  // back every time in direct testing — this is a much lighter-weight,
+  // richer-data path than the HTML/wreq-js scrape, which is kept as a
+  // fallback in case the api-key ever gets rotated/revoked.
   async scrape(input: ScraperInputDto): Promise<JobResponseDto> {
     const resultsWanted = input.resultsWanted ?? 15;
 
-    // apis.indeed.com/graphql is Indeed's official partner API — it requires
-    // OAuth2 (client_credentials, registered app), which we don't have; the
-    // legacy `indeed-api-key` header (see indeed.constants.ts) is a
-    // reverse-engineered mobile-app credential that's now hard-blocked by
-    // Cloudflare regardless of IP or TLS fingerprint (confirmed via direct
-    // testing — this is not a guess). The consumer-facing www.indeed.com
-    // site has separate, weaker protection that genuine TLS/JA3 fingerprint
-    // impersonation (wreq-js) gets past cleanly with no proxy needed —
-    // confirmed live. HTML scraping is therefore the default path;
-    // scrapeWithGraphQL() is kept intact and used only as a fallback, in
-    // case Cloudflare's rules ever loosen or OAuth credentials get added.
     try {
-      const htmlJobs = await this.scrapeWithHtml(input, resultsWanted);
-      if (htmlJobs.length > 0) {
-        return new JobResponseDto(htmlJobs);
+      const graphqlJobs = await this.scrapeWithGraphQL(input, resultsWanted);
+      if (graphqlJobs.length > 0) {
+        return new JobResponseDto(graphqlJobs);
       }
-      this.logger.log('Indeed HTML scrape returned zero results, falling back to GraphQL API');
+      this.logger.log('Indeed GraphQL scrape returned zero results, falling back to HTML scrape');
     } catch (err: any) {
-      this.logger.warn(`Indeed HTML scrape failed: ${err.message}, falling back to GraphQL API`);
+      this.logger.warn(`Indeed GraphQL scrape failed: ${err.message}, falling back to HTML scrape`);
     }
 
-    const graphqlJobs = await this.scrapeWithGraphQL(input, resultsWanted);
-    return new JobResponseDto(graphqlJobs);
+    const htmlJobs = await this.scrapeWithHtml(input, resultsWanted);
+    return new JobResponseDto(htmlJobs);
   }
 
-  // ── Fallback: official GraphQL API (unchanged) ───────────────────────
+  // ── Default: official GraphQL API (mobile-app credential) ────────────
 
   private async scrapeWithGraphQL(
     input: ScraperInputDto,
     resultsWanted: number,
   ): Promise<JobPostDto[]> {
-    const client = createHttpClient(input);
-
     const country = input.country ?? Country.USA;
     const { subdomain, apiCountryCode } = getIndeedDomain(country);
+    const baseUrl = `https://${subdomain}.indeed.com`;
 
     const headers = { ...INDEED_HEADERS, 'indeed-co': apiCountryCode };
-    client.setHeaders(headers);
+    const proxy = input.proxies?.[0];
+    const apiUrl = 'https://apis.indeed.com/graphql';
 
-    const apiUrl = `https://apis.indeed.com/graphql`;
+    const filters = buildFiltersFragment({
+      hoursOld: input.hoursOld,
+      easyApply: input.easyApply,
+      jobTypeKey: input.jobType ? getJobTypeAttributeKey(input.jobType) : undefined,
+      isRemote: input.isRemote,
+    });
 
     const jobList: JobPostDto[] = [];
     let cursor: string | null = null;
     const seenIds = new Set<string>();
 
     while (jobList.length < resultsWanted) {
-      this.logger.log(`Fetching Indeed jobs, cursor: ${cursor ?? 'initial'}`);
+      this.logger.log(`Fetching Indeed jobs (GraphQL), cursor: ${cursor ?? 'initial'}`);
 
       try {
-        const variables: any = {
-          what: input.searchTerm ?? '',
-          location: input.location ?? '',
-          radius: input.distance ?? 50,
-        };
-        if (cursor) variables.cursor = cursor;
-        if (input.hoursOld) variables.fromAge = String(Math.ceil(input.hoursOld / 24));
-
-        const filters: any[] = [];
-        if (input.jobType) filters.push({ name: 'jobtype', value: input.jobType });
-        if (input.isRemote) filters.push({ name: 'remotejob', value: 'true' });
-        if (filters.length > 0) variables.filters = filters;
-
-        const response = await client.post(apiUrl, {
-          query: JOB_SEARCH_QUERY,
-          variables,
+        const query = buildIndeedSearchQuery({
+          what: input.searchTerm,
+          location: input.location,
+          distance: input.distance,
+          cursor,
+          filters,
         });
+
+        const response = await this.postGraphQL(apiUrl, { query }, headers, proxy);
 
         const data = response.data?.data?.jobSearch;
         if (!data) {
-          this.logger.warn('No data in Indeed response');
-          break;
+          const errMsg = response.data?.errors?.[0]?.message ?? 'no data in response';
+          throw new IndeedException(`Indeed GraphQL error: ${errMsg}`);
         }
 
         cursor = data.pageInfo?.nextCursor ?? null;
@@ -131,7 +131,7 @@ export class IndeedService implements IScraper {
           seenIds.add(jobKey);
 
           try {
-            const jobPost = this.processGraphQLJob(job, subdomain, input.descriptionFormat);
+            const jobPost = this.processGraphQLJob(job, baseUrl, input.descriptionFormat);
             if (jobPost) {
               jobList.push(jobPost);
             }
@@ -143,7 +143,7 @@ export class IndeedService implements IScraper {
         if (!cursor) break;
         await randomSleep(this.delay * 1000, (this.delay + this.bandDelay) * 1000);
       } catch (err: any) {
-        this.logger.error(`Indeed scrape error: ${err.message}`);
+        this.logger.error(`Indeed GraphQL scrape error: ${err.message}`);
         break;
       }
     }
@@ -151,29 +151,47 @@ export class IndeedService implements IScraper {
     return jobList;
   }
 
-  private processGraphQLJob(job: any, subdomain: string, format?: DescriptionFormat): JobPostDto | null {
+  /**
+   * Plain axios, deliberately bypassing the shared `HttpClient` — confirmed
+   * live that `HttpClient`'s cookie-jar wrapper (`withCredentials` +
+   * axios-cookiejar-support, from an unrelated in-progress spec) reproduces
+   * a genuine Cloudflare 403 on this endpoint with otherwise byte-identical
+   * headers/payload to a plain axios call that succeeds every time. Not
+   * something to fix here — just routing around it for this one endpoint.
+   */
+  private async postGraphQL(url: string, data: any, headers: Record<string, string>, proxy?: string) {
+    const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
+    return axios.post(url, data, {
+      headers,
+      timeout: 15000,
+      ...(agent ? { httpAgent: agent, httpsAgent: agent } : {}),
+    });
+  }
+
+  private processGraphQLJob(job: any, baseUrl: string, format?: DescriptionFormat): JobPostDto | null {
     const title = job.title;
     if (!title) return null;
 
-    const employer = job.employer ?? {};
-    const companyName = employer.name ?? null;
-    const companyUrl = employer.companyProfile?.pageUrl
-      ? `https://${subdomain}.indeed.com${employer.companyProfile.pageUrl}`
-      : null;
-    const companyLogo = employer.companyProfile?.images?.squareLogoUrl ?? null;
-    const bannerPhotoUrl = employer.companyProfile?.images?.bannerUrl ?? null;
-    const companyDescription = employer.companyProfile?.description ?? null;
-    const overview = employer.companyProfile?.overview ?? {};
-    const companyIndustry = overview.industryName ?? null;
-    const companyNumEmployees = overview.employeeCount?.toString() ?? null;
-    const companyRevenue = overview.revenue ?? null;
-    const companyAddresses = employer.companyProfile?.locations?.join(', ') ?? null;
+    const employer = job.employer ?? null;
+    const dossier = employer?.dossier ?? null;
+    const employerDetails = dossier?.employerDetails ?? {};
+
+    const companyName = employer?.name ?? null;
+    const companyUrl = employer?.relativeCompanyPageUrl ? `${baseUrl}${employer.relativeCompanyPageUrl}` : null;
+    const companyUrlDirect = dossier?.links?.corporateWebsite ?? null;
+    const companyLogo = dossier?.images?.squareLogoUrl ?? null;
+    const bannerPhotoUrl = dossier?.images?.headerImageUrl ?? null;
+    const companyDescription = employerDetails.briefDescription ?? null;
+    const companyIndustry = formatIndustry(employerDetails.industry);
+    const companyNumEmployees = employerDetails.employeesLocalizedLabel ?? null;
+    const companyRevenue = employerDetails.revenueLocalizedLabel ?? null;
+    const companyAddresses = employerDetails.addresses?.[0] ?? null;
 
     const loc = job.location ?? {};
     const location = new LocationDto({
       city: loc.city ?? null,
-      state: loc.state ?? null,
-      country: loc.country ?? null,
+      state: loc.admin1Code ?? null,
+      country: loc.countryCode ?? null,
     });
 
     const rawDescription = job.description?.html ?? null;
@@ -188,7 +206,7 @@ export class IndeedService implements IScraper {
 
     const attributes = job.attributes ?? [];
     const jobType = getJobType(attributes);
-    const remote = isJobRemote(attributes);
+    const remote = isJobRemote(attributes, rawDescription, loc.formatted?.long ?? null);
     const comp = getCompensation(job.compensation);
     const compensation = comp
       ? new CompensationDto({
@@ -199,18 +217,20 @@ export class IndeedService implements IScraper {
         })
       : null;
 
-    const datePosted = job.datePublished ?? job.dateOnSite ?? null;
+    const datePosted = job.datePublished ? new Date(job.datePublished).toISOString().split('T')[0] : null;
 
     return new JobPostDto({
       id: `in-${job.key}`,
       title,
       companyName,
       companyUrl,
-      jobUrl: `https://${subdomain}.indeed.com/viewjob?jk=${job.key}`,
+      companyUrlDirect,
+      jobUrl: `${baseUrl}/viewjob?jk=${job.key}`,
+      jobUrlDirect: job.recruit?.viewJobUrl ?? null,
       location,
       description,
       compensation,
-      datePosted: datePosted ? new Date(datePosted).toISOString().split('T')[0] : null,
+      datePosted,
       jobType,
       isRemote: remote,
       emails: extractEmails(description),
@@ -225,7 +245,7 @@ export class IndeedService implements IScraper {
     });
   }
 
-  // ── Default: HTML scraping via TLS/JA3 fingerprint impersonation ─────
+  // ── Fallback: HTML scraping via TLS/JA3 fingerprint impersonation ────
   //
   // www.indeed.com's Cloudflare protection is TLS-fingerprint-based, not
   // header-based — confirmed live: a plain fetch()/curl gets 403, and even
@@ -235,6 +255,7 @@ export class IndeedService implements IScraper {
   // clean 200 with no proxy needed. Two-stage: search results pages give
   // job IDs via `data-jk`, then each job's own JSON-LD `JobPosting` block
   // (schema.org, more stable than CSS classes) gives the full record.
+  // Only reached if the GraphQL api-key path above ever stops working.
 
   private async scrapeWithHtml(
     input: ScraperInputDto,

@@ -1,56 +1,31 @@
-import { CompensationDto, CompensationInterval, LocationDto, JobType, getJobTypeFromString } from '@ever-jobs/models';
+import { CompensationDto, LocationDto, getCompensationInterval } from '@ever-jobs/models';
 
-/**
- * Parse compensation from Glassdoor payPeriodAdjustedPay data.
- */
+/** Parse compensation from a Glassdoor job header's payPeriodAdjustedPay band. */
 export function parseCompensation(header: any): CompensationDto | null {
   const pay = header.payPeriodAdjustedPay;
-  if (!pay || (!pay.p10 && !pay.p50 && !pay.p90)) return null;
+  if (!pay || (pay.p10 == null && pay.p50 == null && pay.p90 == null)) return null;
 
-  const payPeriod = (header.payPeriod ?? '').toUpperCase();
-  let interval = CompensationInterval.YEARLY;
-  if (payPeriod === 'HOURLY' || payPeriod === 'HOUR') interval = CompensationInterval.HOURLY;
-  else if (payPeriod === 'MONTHLY' || payPeriod === 'MONTH') interval = CompensationInterval.MONTHLY;
-  else if (payPeriod === 'WEEKLY' || payPeriod === 'WEEK') interval = CompensationInterval.WEEKLY;
+  const interval = header.payPeriod ? getCompensationInterval(header.payPeriod) : null;
 
   return new CompensationDto({
-    minAmount: pay.p10 ?? null,
-    maxAmount: pay.p90 ?? null,
+    minAmount: pay.p10 != null ? Math.floor(pay.p10) : null,
+    maxAmount: pay.p90 != null ? Math.floor(pay.p90) : (pay.p10 != null ? Math.floor(pay.p10) : null),
     currency: header.payCurrency ?? 'USD',
-    interval,
+    interval: interval ?? undefined,
   });
 }
 
-/**
- * Get the correct cursor for a given page number from pagination data.
- */
-export function getCursorForPage(paginationCursors: { cursor: string; pageNumber: number }[], page: number): string | null {
-  const entry = paginationCursors.find((c) => c.pageNumber === page);
-  return entry?.cursor ?? null;
+/** Parse location from a Glassdoor job header's locationName ("City, State"). */
+export function parseLocation(locationName: string | null): LocationDto | null {
+  if (!locationName || locationName === 'Remote') return null;
+  const [city, state] = locationName.split(', ');
+  return new LocationDto({ city: city || null, state: state || null });
 }
 
-/**
- * Parse location from Glassdoor header data.
- */
-export function parseLocation(header: any): LocationDto {
-  const locationName = header.locationName ?? '';
-  const parts = locationName.split(', ');
-  return new LocationDto({
-    city: parts[0] || null,
-    state: parts.length > 1 ? parts[parts.length - 1] : null,
-  });
-}
-
-/**
- * Map Glassdoor job type value to JobType enum.
- */
-export function getJobTypeEnum(value: string): JobType | null {
-  const map: Record<string, JobType> = {
-    fulltime: JobType.FULL_TIME,
-    parttime: JobType.PART_TIME,
-    contract: JobType.CONTRACT,
-    internship: JobType.INTERNSHIP,
-    temporary: JobType.TEMPORARY,
-  };
-  return map[value.toLowerCase()] ?? getJobTypeFromString(value);
+/** Get the pagination cursor for a specific page number from Glassdoor's paginationCursors array. */
+export function getCursorForPage(
+  paginationCursors: { cursor: string; pageNumber: number }[],
+  pageNumber: number,
+): string | null {
+  return paginationCursors.find((c) => c.pageNumber === pageNumber)?.cursor ?? null;
 }
