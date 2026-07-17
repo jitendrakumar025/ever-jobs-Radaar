@@ -1,0 +1,8 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "../../../dist/packages/source-instahyre",
+    "declaration": true
+  },
+  "include": ["src/**/*"]
+}

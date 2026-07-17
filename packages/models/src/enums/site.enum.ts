@@ -3474,6 +3474,15 @@ export enum Site {
   WEEZTIX = 'weeztix',
   // Phase 1676: Spec 1676 — Source Company Plugin: XSARUS
   XSARUS = 'xsarus',
+  // Y Combinator "Work at a Startup" job board — general keyword search
+  // across all YC portfolio companies. Distinct from Site.WORKATASTARTUP
+  // (the source-ats-workatastartup plugin), which harvests one already-known
+  // company's board given a companySlug and can't search across companies.
+  YCOMBINATOR = 'ycombinator',
+  // India-only hiring platform (companies post directly, similar in spirit
+  // to Naukri) — public JSON search API + JSON-LD job detail pages, both
+  // behind a Cloudflare managed challenge (TLS/JA3 impersonation required).
+  INSTAHYRE = 'instahyre',
 }
 
 /**

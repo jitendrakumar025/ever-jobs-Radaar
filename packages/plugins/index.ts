@@ -420,6 +420,7 @@ import { HimalayasModule } from './source-himalayas';
 import { IcrunchdataModule } from './source-icrunchdata';
 import { IndeedModule } from './source-indeed';
 import { InfoJobsModule } from './source-infojobs';
+import { InstahyreModule } from './source-instahyre';
 import { InternshalaModule } from './source-internshala';
 import { IosdevjobsModule } from './source-iosdevjobs';
 import { JobDataApiModule } from './source-jobdataapi';
@@ -474,6 +475,7 @@ import { WellfoundModule } from './source-wellfound';
 import { WeWorkRemotelyModule } from './source-weworkremotely';
 import { WordPressJobsModule } from './source-wordpressjobs';
 import { WorkingNomadsModule } from './source-workingnomads';
+import { YCombinatorModule } from './source-ycombinator';
 import { ZipRecruiterModule } from './source-ziprecruiter';
 
 import { AdaptivefinancialconsultingModule } from './source-company-adaptivefinancialconsulting';
@@ -2230,6 +2232,7 @@ export const ALL_SOURCE_MODULES = [
   IcrunchdataModule,
   IndeedModule,
   InfoJobsModule,
+  InstahyreModule,
   InternshalaModule,
   IosdevjobsModule,
   JobDataApiModule,
@@ -2283,6 +2286,7 @@ export const ALL_SOURCE_MODULES = [
   WeWorkRemotelyModule,
   WordPressJobsModule,
   WorkingNomadsModule,
+  YCombinatorModule,
   ZipRecruiterModule,
   AdaptivefinancialconsultingModule,
   AdcouncilModule,

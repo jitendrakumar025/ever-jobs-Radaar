@@ -47,3 +47,9 @@ export class BDJobsException extends HttpException {
     super(message ?? 'An error occurred with BDJobs', HttpStatus.BAD_GATEWAY);
   }
 }
+
+export class InstahyreException extends HttpException {
+  constructor(message?: string) {
+    super(message ?? 'An error occurred with Instahyre', HttpStatus.BAD_GATEWAY);
+  }
+}
