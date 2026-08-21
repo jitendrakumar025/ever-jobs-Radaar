@@ -84,18 +84,25 @@ export class InternshalaService implements IScraper {
 
     // Listing cards never carry the real job description (only stipend/duration/
     // apply-by snippets) — fetch each job's own detail page for the full body.
-    for (const job of jobList) {
-      try {
-        const fullDescription = await this.fetchDescription(client, job.jobUrl, input.descriptionFormat);
-        if (fullDescription) {
-          job.description = job.description ? `${fullDescription}\n\n${job.description}` : fullDescription;
-          job.emails = extractEmails(job.description) ?? job.emails;
-        }
-      } catch (err: any) {
-        this.logger.warn(`Error fetching description for ${job.jobUrl}: ${err.message}`);
+    // Fanned out concurrently (Promise.allSettled, per CLAUDE.md) — this used
+    // to be a sequential loop with a 2-5s sleep after EVERY job, which with
+    // resultsWanted:30 (the default used by every real caller) took 2-4+
+    // minutes on its own. Confirmed live in production: this single loop was
+    // the actual bottleneck behind the combined-search-boards request
+    // repeatedly exceeding Azure's ~240s ingress timeout — not Chrome/
+    // Playwright, which was a real but separate bug.
+    const details = await Promise.allSettled(
+      jobList.map((job) => this.fetchDescription(client, job.jobUrl, input.descriptionFormat)),
+    );
+    jobList.forEach((job, i) => {
+      const outcome = details[i];
+      if (outcome.status === 'fulfilled' && outcome.value) {
+        job.description = job.description ? `${outcome.value}\n\n${job.description}` : outcome.value;
+        job.emails = extractEmails(job.description) ?? job.emails;
+      } else if (outcome.status === 'rejected') {
+        this.logger.warn(`Error fetching description for ${job.jobUrl}: ${outcome.reason?.message ?? outcome.reason}`);
       }
-      await randomSleep(this.delay * 1000, (this.delay + this.bandDelay) * 1000);
-    }
+    });
 
     this.logger.log(`Internshala: found ${jobList.length} jobs/internships`);
     return new JobResponseDto(jobList);
@@ -120,16 +127,21 @@ export class InternshalaService implements IScraper {
   }
 
   private buildSearchUrl(searchTerm: string, input: ScraperInputDto, page: number): string {
-    // Internshala uses slug-based URLs
-    const slug = searchTerm.toLowerCase().replace(/\s+/g, '-');
-    const baseUrl = input.jobType === 'internship' ? INTERNSHALA_INTERNSHIPS_URL : INTERNSHALA_JOBS_URL;
+    // Internshala's category/location segment always needs the "jobs"/
+    // "internship" infix, even with no search term: ".../jobs/jobs-in-india"
+    // (not ".../jobs-in-india", which 404s) and ".../jobs/software-engineer-jobs-in-india".
+    const isInternship = input.jobType === 'internship';
+    const baseUrl = isInternship ? INTERNSHALA_INTERNSHIPS_URL : INTERNSHALA_JOBS_URL;
+    const kindWord = isInternship ? 'internship' : 'jobs';
+    const categorySlug = searchTerm.toLowerCase().trim().replace(/\s+/g, '-');
 
-    let url = slug ? `${baseUrl}/${slug}` : baseUrl;
-
-    // Add location filter
+    let url = baseUrl;
     if (input.location) {
       const locationSlug = input.location.toLowerCase().replace(/\s+/g, '-');
-      url += `-in-${locationSlug}`;
+      const segment = categorySlug ? `${categorySlug}-${kindWord}-in-${locationSlug}` : `${kindWord}-in-${locationSlug}`;
+      url += `/${segment}`;
+    } else if (categorySlug) {
+      url += `/${categorySlug}-${kindWord}`;
     }
 
     // Add remote/WFH filter

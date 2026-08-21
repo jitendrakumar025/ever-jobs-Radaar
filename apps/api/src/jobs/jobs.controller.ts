@@ -1,6 +1,8 @@
 import {
   Controller,
   Post,
+  Get,
+  Param,
   Body,
   Logger,
   Query,
@@ -8,10 +10,13 @@ import {
   StreamableFile,
   Optional,
   Inject,
+  HttpCode,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   ApiOperation,
   ApiQuery,
+  ApiParam,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -30,6 +35,16 @@ import { JobsService } from './jobs.service';
 import { JobsAggregator } from './jobs.aggregator';
 import { AnalyticsService } from '@ever-jobs/analytics';
 import { CacheService } from '../cache/cache.service';
+import { JobsAsyncStoreService } from './jobs-async-store.service';
+
+interface SearchResultBody {
+  count: number;
+  jobs: JobPostDto[];
+  cached: boolean;
+  deduped: boolean;
+  raw_count: number;
+  dedup_metrics: unknown;
+}
 
 @ApiTags('Jobs')
 @Controller('api/jobs')
@@ -41,6 +56,7 @@ export class JobsController {
     private readonly aggregator: JobsAggregator,
     private readonly analyticsService: AnalyticsService,
     private readonly cacheService: CacheService,
+    private readonly asyncStore: JobsAsyncStoreService,
     // Spec 740 — opt-in corpus signals. Optional so the controller boots even if a checker
     // module isn't wired; enrichment is simply skipped when the binding is absent.
     @Optional()
@@ -98,7 +114,137 @@ export class JobsController {
       `Search request: sites=${input.siteType?.join(',') ?? 'all'}, term="${input.searchTerm}", location="${input.location}"`,
     );
 
-    // ── Helper parsers ────────────────────
+    const parseBool = (v?: string): boolean =>
+      v !== undefined && ['true', '1', 'yes'].includes(v.toLowerCase());
+    const parseNum = (v?: string): number | undefined =>
+      v === undefined ? undefined : Number(v) || undefined;
+
+    const { jobs, cached, deduped, raw_count, dedup_metrics } = await this.runSearch(
+      input,
+      dedupRaw,
+      livenessRaw,
+      legitimacyRaw,
+    );
+
+    // ── CSV output ────────────────────────
+    if (format?.toLowerCase() === 'csv') {
+      const csvLines = this.jobsToCsv(jobs);
+      res!.setHeader('Content-Type', 'text/csv');
+      res!.setHeader('Content-Disposition', 'attachment; filename=jobs.csv');
+      return new StreamableFile(Buffer.from(csvLines, 'utf-8'));
+    }
+
+    // ── Pagination ────────────────────────
+    const paginate = parseBool(paginateRaw);
+    if (paginate) {
+      const page = Math.max(1, parseNum(pageRaw) ?? 1);
+      const pageSize = Math.min(100, Math.max(1, parseNum(pageSizeRaw) ?? 10));
+      const totalPages = Math.ceil(jobs.length / pageSize);
+      const start = (page - 1) * pageSize;
+      const pageJobs = jobs.slice(start, start + pageSize);
+
+      return {
+        count: jobs.length,
+        total_pages: totalPages,
+        current_page: page,
+        page_size: pageSize,
+        jobs: pageJobs,
+        cached,
+        deduped,
+        raw_count,
+        dedup_metrics,
+        next_page: page < totalPages ? page + 1 : null,
+        previous_page: page > 1 ? page - 1 : null,
+      };
+    }
+
+    // ── Standard JSON ─────────────────────
+    return { count: jobs.length, jobs, cached, deduped, raw_count, dedup_metrics };
+  }
+
+  /**
+   * POST /api/jobs/search/submit
+   *
+   * Async counterpart to `POST /api/jobs/search` — same request body and
+   * `dedup`/`liveness`/`legitimacy` query params, but returns a `jobId`
+   * immediately instead of blocking on the full scrape. Exists because a
+   * synchronous call is bounded below by the slowest of N concurrently-
+   * fanned-out sources, and Azure Container Apps' ingress enforces a fixed
+   * ~240s timeout on the Consumption plan that isn't configurable — as
+   * `resultsWanted` and the site count grow, sync `/search` will eventually
+   * exceed that regardless of how well individual scrapers are optimized.
+   * Poll `GET /api/jobs/search/submit/:jobId` for the result. No CSV/
+   * pagination support here — callers needing those can apply them
+   * themselves once they have the full `jobs` array back.
+   */
+  @Post('search/submit')
+  @HttpCode(202)
+  @ApiOperation({
+    summary: 'Submit an async job search (submit/poll)',
+    description:
+      'Same search as POST /api/jobs/search, but returns a jobId immediately instead of ' +
+      'blocking for the full scrape duration. Poll GET /api/jobs/search/submit/:jobId for the result.',
+  })
+  @ApiResponse({ status: 202, description: 'Job accepted; poll the returned jobId for the result' })
+  async submitSearch(
+    @Body() input: ScraperInputDto,
+    @Query('dedup') dedupRaw?: string,
+    @Query('liveness') livenessRaw?: string,
+    @Query('legitimacy') legitimacyRaw?: string,
+  ): Promise<{ jobId: string }> {
+    const jobId = this.asyncStore.create();
+    this.logger.log(
+      `Async search submitted [${jobId}]: sites=${input.siteType?.join(',') ?? 'all'}, term="${input.searchTerm}", location="${input.location}"`,
+    );
+
+    // Deliberately not awaited — this is the whole point. Runs in the
+    // background; the HTTP response for THIS request has already gone out.
+    this.runSearch(input, dedupRaw, livenessRaw, legitimacyRaw)
+      .then((result) => {
+        this.logger.log(`Async search done [${jobId}]: ${result.jobs.length} jobs`);
+        this.asyncStore.resolve(jobId, result);
+      })
+      .catch((err: any) => {
+        this.logger.error(`Async search failed [${jobId}]: ${err.message}`);
+        this.asyncStore.reject(jobId, err.message ?? String(err));
+      });
+
+    return { jobId };
+  }
+
+  /**
+   * GET /api/jobs/search/submit/:jobId
+   *
+   * Poll for an async search's status/result. `status` is `pending` while
+   * the scrape is still running, `done` with `result` populated on success,
+   * or `failed` with `error` set. A jobId that's never been submitted (or
+   * has aged out — records are kept 1h) 404s.
+   */
+  @Get('search/submit/:jobId')
+  @ApiOperation({ summary: 'Poll an async job search for its status/result' })
+  @ApiParam({ name: 'jobId', description: 'jobId returned by POST /api/jobs/search/submit' })
+  @ApiResponse({ status: 200, description: 'Job status — pending, done (with result), or failed (with error)' })
+  @ApiResponse({ status: 404, description: 'Unknown or expired jobId' })
+  getSearchResult(@Param('jobId') jobId: string) {
+    const record = this.asyncStore.get(jobId);
+    if (!record) {
+      throw new NotFoundException(`No async job found for jobId ${jobId}`);
+    }
+    return record;
+  }
+
+  /**
+   * Shared core of both the sync and async search paths — cache check,
+   * scrape fan-out, dedup, and opt-in corpus-signal enrichment. Output-
+   * format concerns (CSV, pagination) live only in the sync handler, since
+   * they're not meaningful for a stored async result.
+   */
+  private async runSearch(
+    input: ScraperInputDto,
+    dedupRaw?: string,
+    livenessRaw?: string,
+    legitimacyRaw?: string,
+  ): Promise<SearchResultBody> {
     const parseBool = (v?: string): boolean =>
       v !== undefined && ['true', '1', 'yes'].includes(v.toLowerCase());
     /** Like parseBool but with a configurable default when the param is absent. */
@@ -109,8 +255,6 @@ export class JobsController {
       if (['false', '0', 'no'].includes(s)) return false;
       return fallback;
     };
-    const parseNum = (v?: string): number | undefined =>
-      v === undefined ? undefined : Number(v) || undefined;
 
     // ── Cache check (cache stores RAW fan-out — dedup runs per-request) ──
     const cacheParams = { ...input, endpoint: 'search' };
@@ -144,39 +288,6 @@ export class JobsController {
       this.enrichLegitimacy(jobs);
     }
 
-    // ── CSV output ────────────────────────
-    if (format?.toLowerCase() === 'csv') {
-      const csvLines = this.jobsToCsv(jobs);
-      res!.setHeader('Content-Type', 'text/csv');
-      res!.setHeader('Content-Disposition', 'attachment; filename=jobs.csv');
-      return new StreamableFile(Buffer.from(csvLines, 'utf-8'));
-    }
-
-    // ── Pagination ────────────────────────
-    const paginate = parseBool(paginateRaw);
-    if (paginate) {
-      const page = Math.max(1, parseNum(pageRaw) ?? 1);
-      const pageSize = Math.min(100, Math.max(1, parseNum(pageSizeRaw) ?? 10));
-      const totalPages = Math.ceil(jobs.length / pageSize);
-      const start = (page - 1) * pageSize;
-      const pageJobs = jobs.slice(start, start + pageSize);
-
-      return {
-        count: jobs.length,
-        total_pages: totalPages,
-        current_page: page,
-        page_size: pageSize,
-        jobs: pageJobs,
-        cached: fromCache,
-        deduped: aggregated.deduped,
-        raw_count: aggregated.rawCount,
-        dedup_metrics: aggregated.dedupMetrics,
-        next_page: page < totalPages ? page + 1 : null,
-        previous_page: page > 1 ? page - 1 : null,
-      };
-    }
-
-    // ── Standard JSON ─────────────────────
     return {
       count: jobs.length,
       jobs,

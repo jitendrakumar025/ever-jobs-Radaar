@@ -5,6 +5,18 @@
 
 ---
 
+## 2026-07-11 — Interactive fix (**HTTP client proxy retry** — Spec 5024)
+
+**Scope:** Fixed the shared `@ever-jobs/common` HTTP client behavior observed during LinkedIn
+scraping with `linkedinFetchDescription: true`: a dead first proxy (`ETIMEDOUT`) aborted the whole
+scrape and surfaced as an empty successful search response. The client now selects a proxy per retry
+attempt, retries transient network/proxy error codes, and treats LinkedIn-style HTTP `999` as
+retryable so the next proxy can be tried within the caller's configured retry budget.
+
+**Verification:** `npx tsc --noEmit --project packages/common/tsconfig.json` passed. Focused Jest
+for `packages/common/__tests__/http-client.spec.ts` was attempted twice but hung silently in this
+checkout and was stopped; the unit spec remains added for normal CI/Jest environments.
+
 > **Run #100 reminder — Q-042 has been pending review since run #84 (~119 runs / ~119 hours of agent wall-clock). Default C continues; user owner please review at convenience.**
 
 > **Run #150 reminder — Q-042 has been pending review for ~119 runs since run #84. Default C continues; user owner please review at convenience.** (Second-reminder threshold per the run #100 reminder convention; next reminder window opens at run #200.)

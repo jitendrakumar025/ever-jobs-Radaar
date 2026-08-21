@@ -53,3 +53,9 @@ export class InstahyreException extends HttpException {
     super(message ?? 'An error occurred with Instahyre', HttpStatus.BAD_GATEWAY);
   }
 }
+
+export class StartupJobsException extends HttpException {
+  constructor(message?: string) {
+    super(message ?? 'An error occurred with StartupJobs', HttpStatus.BAD_GATEWAY);
+  }
+}

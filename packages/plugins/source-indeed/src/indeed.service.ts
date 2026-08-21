@@ -152,12 +152,12 @@ export class IndeedService implements IScraper {
   }
 
   /**
-   * Plain axios, deliberately bypassing the shared `HttpClient` — confirmed
-   * live that `HttpClient`'s cookie-jar wrapper (`withCredentials` +
-   * axios-cookiejar-support, from an unrelated in-progress spec) reproduces
-   * a genuine Cloudflare 403 on this endpoint with otherwise byte-identical
-   * headers/payload to a plain axios call that succeeds every time. Not
-   * something to fix here — just routing around it for this one endpoint.
+   * Plain axios, deliberately bypassing the shared `HttpClient`. Originally
+   * routed around a Cloudflare 403 caused by `HttpClient`'s (since-removed)
+   * axios-cookiejar-support wrapper conflicting with proxy agents — see
+   * http-client.ts. Left as a direct axios call rather than switching back
+   * to `HttpClient` since this endpoint has no other need for it (no
+   * retry/rate-limit config used here).
    */
   private async postGraphQL(url: string, data: any, headers: Record<string, string>, proxy?: string) {
     const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
@@ -294,21 +294,26 @@ export class IndeedService implements IScraper {
       }
       consecutiveEmptyPages = 0;
 
-      for (const jk of newIds) {
-        if (jobList.length >= resultsWanted) break;
-        seenIds.add(jk);
+      const idsToFetch = newIds.slice(0, resultsWanted - jobList.length);
+      idsToFetch.forEach((jk) => seenIds.add(jk));
 
-        try {
-          const jobPost = await this.fetchJobDetail(jk, subdomain, input.descriptionFormat);
-          if (jobPost) jobList.push(jobPost);
-        } catch (err: any) {
-          this.logger.warn(`Indeed HTML: error fetching detail for ${jk}: ${err.message}`);
+      // Fanned out concurrently (Promise.allSettled, per CLAUDE.md) — this
+      // used to be a sequential loop with a 5-10s sleep after EVERY job,
+      // which is the same bottleneck class found and fixed in
+      // source-internshala (there: 2-4+ minutes for resultsWanted:30, all
+      // spent in per-job sequential sleeps). This path is only reached when
+      // the GraphQL default fails, but that has been observed happening in
+      // production, so it's a real latent risk, not just theoretical.
+      const details = await Promise.allSettled(
+        idsToFetch.map((jk) => this.fetchJobDetail(jk, subdomain, input.descriptionFormat)),
+      );
+      details.forEach((outcome, i) => {
+        if (outcome.status === 'fulfilled' && outcome.value) {
+          jobList.push(outcome.value);
+        } else if (outcome.status === 'rejected') {
+          this.logger.warn(`Indeed HTML: error fetching detail for ${idsToFetch[i]}: ${outcome.reason?.message ?? outcome.reason}`);
         }
-
-        if (jobList.length < resultsWanted) {
-          await randomSleep(this.delay * 1000, (this.delay + this.bandDelay) * 1000);
-        }
-      }
+      });
 
       start += this.htmlPageSize;
     }

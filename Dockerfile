@@ -1,14 +1,29 @@
 # ── Build stage ────────────────────────────
-FROM node:20-alpine AS builder
+# Node 24 to match local dev's npm resolution (was node:20-alpine — npm 10.8.2
+# there resolved deps differently than local npm 11.x, causing `npm ci` to
+# reject locally-generated lock files as "out of sync". Also independently
+# required: @scalar/* packages declare engines.node >=22, which node:20
+# never satisfied — this wasn't just a lockfile fluke, the base image was
+# genuinely behind the dependency graph.
+#
+# node:24-slim (Debian, glibc), NOT alpine — BrowserPool (packages/common/
+# src/browser/browser-pool.ts, shared by 9 plugins: wellfound, naukri,
+# simplyhired, monster, stepstone, dice, careerbuilder, company-tiktok,
+# ats-icims) launches with `channel: 'chrome'`, i.e. real Google Chrome, not
+# Playwright's bundled Chromium — deliberate, to avoid the fingerprint
+# differences bundled Chromium exposes to anti-bot systems. Google ships no
+# Chrome build for musl/Alpine at all (not a missing-package problem, the
+# package doesn't exist for that libc), so this was structurally impossible
+# to fix on alpine regardless of any install step — confirmed live via the
+# exact production error: "Chromium distribution 'chrome' is not found at
+# /opt/google/chrome/chrome".
+FROM node:24-slim AS builder
 
 WORKDIR /app
 
 # Native-build toolchain for `better-sqlite3` (and any other node-gyp deps).
-# Alpine's node:20-alpine image ships without python3 / make / g++, so npm ci
-# fails when node-gyp tries to compile native modules. The toolchain only
-# lives in the builder stage — the runtime stage copies prebuilt
-# node_modules and stays slim.
-RUN apk add --no-cache python3 make g++ libc-dev
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy dependency manifests
 COPY package*.json ./
@@ -23,12 +38,17 @@ COPY . .
 RUN npx nest build
 
 # ── Runtime stage ──────────────────────────
-FROM node:20-alpine AS runtime
+FROM node:24-slim AS runtime
 
 WORKDIR /app
 
-# Install curl for healthcheck
-RUN apk add --no-cache curl
+# Install curl for healthcheck + ca-certificates — node:24-slim ships
+# without a CA trust store at all, so `npx playwright install chrome`
+# below (which curls google-chrome-stable_current_amd64.deb over HTTPS)
+# fails with "error setting certificate file: /etc/ssl/certs/ca-certificates.crt"
+# without this. Confirmed live via an actual `az acr build` failure.
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy production deps from builder
 COPY --from=builder /app/node_modules ./node_modules
@@ -36,6 +56,15 @@ COPY --from=builder /app/package*.json ./
 
 # Copy built output
 COPY --from=builder /app/dist ./dist
+
+# Real Google Chrome for BrowserPool's `channel: 'chrome'` launches (see the
+# builder-stage comment above) — `--with-deps` also installs the OS-level
+# libraries headless Chrome needs (fonts, libnss3, libatk-bridge2.0-0,
+# libgtk-3-0, etc.), not just the browser binary, via apt-get on this
+# Debian-based image. Must run in THIS stage, not the builder — the runtime
+# stage starts fresh from `node:24-slim` and only inherits what's explicitly
+# COPY'd from builder.
+RUN npx playwright install --with-deps chrome
 
 # Create logs directory
 RUN mkdir -p /app/logs
@@ -70,7 +99,7 @@ ENV DEFAULT_SITE_NAMES=linkedin,indeed,zip_recruiter,glassdoor,google,bayt,naukr
 ENV DEFAULT_RESULTS_WANTED=20
 ENV DEFAULT_DISTANCE=50
 ENV DEFAULT_DESCRIPTION_FORMAT=markdown
-ENV DEFAULT_COUNTRY=USA
+ENV DEFAULT_COUNTRY=INDIA
 
 # Swagger
 ENV ENABLE_SWAGGER=true

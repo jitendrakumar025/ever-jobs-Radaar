@@ -51,18 +51,34 @@ function makePassthroughAggregator() {
   };
 }
 
+function makeAsyncStore() {
+  const jobs = new Map<string, any>();
+  return {
+    create: jest.fn(() => {
+      const jobId = `test-job-${jobs.size + 1}`;
+      jobs.set(jobId, { status: 'pending', createdAt: Date.now() });
+      return jobId;
+    }),
+    resolve: jest.fn((jobId: string, result: any) => jobs.set(jobId, { status: 'done', result, createdAt: Date.now() })),
+    reject: jest.fn((jobId: string, error: string) => jobs.set(jobId, { status: 'failed', error, createdAt: Date.now() })),
+    get: jest.fn((jobId: string) => jobs.get(jobId)),
+  };
+}
+
 function createController(opts: { jobs?: JobPostDto[]; cachedValue?: any; aggregator?: any } = {}) {
   const jobsService = makeJobsService(opts.jobs ?? []);
   const analyticsService = makeAnalyticsService();
   const cacheService = makeCacheService(opts.cachedValue);
   const aggregator = opts.aggregator ?? makePassthroughAggregator();
+  const asyncStore = makeAsyncStore();
   const controller = new JobsController(
     jobsService as any,
     aggregator as any,
     analyticsService as any,
     cacheService as any,
+    asyncStore as any,
   );
-  return { controller, jobsService, cacheService, analyticsService, aggregator };
+  return { controller, jobsService, cacheService, analyticsService, aggregator, asyncStore };
 }
 
 function makeJob(overrides: Partial<JobPostDto> = {}): JobPostDto {
@@ -209,6 +225,8 @@ describe('JobsController', () => {
         undefined,
         undefined,
         undefined,    // dedup
+        undefined,    // liveness
+        undefined,    // legitimacy
         mockRes as any,
       );
 
@@ -363,6 +381,59 @@ describe('JobsController', () => {
       expect(analyticsService.analyze).toHaveBeenCalledWith(jobs);
       expect(result.summary).toBeDefined();
       expect(result.summary.totalJobs).toBe(1);
+    });
+  });
+
+  describe('POST /search/submit + GET /search/submit/:jobId (async submit/poll)', () => {
+    it('should return a jobId immediately without waiting for the scrape', async () => {
+      const jobs = [makeJob()];
+      const { controller, asyncStore } = createController({ jobs });
+
+      const { jobId } = await controller.submitSearch(
+        new ScraperInputDto({ searchTerm: 'node' }),
+      );
+
+      expect(jobId).toBeTruthy();
+      expect(asyncStore.create).toHaveBeenCalled();
+    });
+
+    it('should resolve to done with the full result once the background scrape finishes', async () => {
+      const jobs = [makeJob({ title: 'Backend Engineer' })];
+      const { controller, asyncStore } = createController({ jobs });
+
+      const { jobId } = await controller.submitSearch(
+        new ScraperInputDto({ searchTerm: 'node' }),
+      );
+
+      // The scrape runs un-awaited in the background — flush microtasks so
+      // its .then()/.catch() has a chance to settle before polling.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const record = controller.getSearchResult(jobId) as any;
+      expect(record.status).toBe('done');
+      expect(record.result.jobs).toHaveLength(1);
+      expect(record.result.jobs[0].title).toBe('Backend Engineer');
+      expect(asyncStore.resolve).toHaveBeenCalled();
+    });
+
+    it('should mark the job failed if the underlying scrape throws', async () => {
+      const { controller, jobsService, asyncStore } = createController({});
+      jobsService.searchJobs.mockRejectedValueOnce(new Error('boom'));
+
+      const { jobId } = await controller.submitSearch(
+        new ScraperInputDto({ searchTerm: 'node' }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const record = controller.getSearchResult(jobId);
+      expect(record.status).toBe('failed');
+      expect(record.error).toContain('boom');
+      expect(asyncStore.reject).toHaveBeenCalled();
+    });
+
+    it('should 404 for an unknown jobId', () => {
+      const { controller } = createController({});
+      expect(() => controller.getSearchResult('does-not-exist')).toThrow();
     });
   });
 });

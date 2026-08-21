@@ -8,6 +8,7 @@ import { LivenessHttpModule } from '@ever-jobs/liveness-http';
 import { LegitimacyDetectorModule } from '@ever-jobs/legitimacy-detector';
 import { JobsService } from './jobs.service';
 import { JobsAggregator } from './jobs.aggregator';
+import { JobsAsyncStoreService } from './jobs-async-store.service';
 import { JobsController } from './jobs.controller';
 import { JobsResolver } from './jobs.resolver';
 import { SourcesHealthController } from './health.controller';
@@ -41,6 +42,7 @@ import { HealthSnapshotCron } from './health-snapshot.cron';
   providers: [
     JobsService,
     JobsAggregator,
+    JobsAsyncStoreService,
     JobsResolver,
     // Spec 005 / T06 — wires CIRCUIT_BREAKER_TOKEN into MetricsService's
     // `source_circuit_state` Gauge at OnApplicationBootstrap. Pure
