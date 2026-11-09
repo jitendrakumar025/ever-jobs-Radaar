@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { Logger } from '@nestjs/common';
+Logger.overrideLogger(false);
 import {
   ScraperInputDto,
   JobPostDto,
@@ -53,16 +55,21 @@ function makePassthroughAggregator() {
 
 function makeAsyncStore() {
   const jobs = new Map<string, any>();
-  return {
-    create: jest.fn(() => {
+  let handler: any;
+  const store = {
+    start: jest.fn(fn => { handler = fn; }),
+    acknowledge: jest.fn(async () => 'acknowledged'),
+    create: jest.fn((request) => {
       const jobId = `test-job-${jobs.size + 1}`;
       jobs.set(jobId, { status: 'pending', createdAt: Date.now() });
+      void handler(request).then((result: any) => store.resolve(jobId, result)).catch((err: Error) => store.reject(jobId, err.message));
       return jobId;
     }),
     resolve: jest.fn((jobId: string, result: any) => jobs.set(jobId, { status: 'done', result, createdAt: Date.now() })),
     reject: jest.fn((jobId: string, error: string) => jobs.set(jobId, { status: 'failed', error, createdAt: Date.now() })),
     get: jest.fn((jobId: string) => jobs.get(jobId)),
   };
+  return store;
 }
 
 function createController(opts: { jobs?: JobPostDto[]; cachedValue?: any; aggregator?: any } = {}) {
@@ -78,6 +85,7 @@ function createController(opts: { jobs?: JobPostDto[]; cachedValue?: any; aggreg
     cacheService as any,
     asyncStore as any,
   );
+  controller.onApplicationBootstrap();
   return { controller, jobsService, cacheService, analyticsService, aggregator, asyncStore };
 }
 
@@ -409,7 +417,7 @@ describe('JobsController', () => {
       // its .then()/.catch() has a chance to settle before polling.
       await new Promise((resolve) => setImmediate(resolve));
 
-      const record = controller.getSearchResult(jobId) as any;
+      const record = await controller.getSearchResult(jobId) as any;
       expect(record.status).toBe('done');
       expect(record.result.jobs).toHaveLength(1);
       expect(record.result.jobs[0].title).toBe('Backend Engineer');
@@ -425,15 +433,30 @@ describe('JobsController', () => {
       );
       await new Promise((resolve) => setImmediate(resolve));
 
-      const record = controller.getSearchResult(jobId);
+      const record = (await controller.getSearchResult(jobId))!;
       expect(record.status).toBe('failed');
       expect(record.error).toContain('boom');
       expect(asyncStore.reject).toHaveBeenCalled();
     });
 
-    it('should 404 for an unknown jobId', () => {
+    it('should 404 for an unknown jobId', async () => {
       const { controller } = createController({});
-      expect(() => controller.getSearchResult('does-not-exist')).toThrow();
+      await expect(controller.getSearchResult('does-not-exist')).rejects.toThrow();
     });
   });
+
+  describe('POST /search/submit/:jobId/ack', () => {
+    it('acknowledges a completed search', async () => {
+      const { controller, asyncStore } = createController();
+      await expect(controller.acknowledgeSearch('saved-id')).resolves.toBeUndefined();
+      expect(asyncStore.acknowledge).toHaveBeenCalledWith('saved-id');
+    });
+
+    it.each([['missing', 404], ['conflict', 409]])('maps %s to HTTP %s', async (status, httpStatus) => {
+      const { controller, asyncStore } = createController();
+      asyncStore.acknowledge.mockResolvedValueOnce(status as string);
+      await expect(controller.acknowledgeSearch('saved-id')).rejects.toMatchObject({ status: httpStatus });
+    });
+  });
+
 });

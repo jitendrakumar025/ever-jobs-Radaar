@@ -1,5 +1,14 @@
 # Plan: HTTP Client Proxy Retry
 
+| Field | Value |
+| --- | --- |
+| Spec ID | 5024 |
+| Slug | http-client-proxy-retry |
+| Status | implemented |
+| Owner | agent |
+| Created | 2026-07-11 |
+| Last updated | 2026-11-09 |
+
 ## Phases
 
 1. Add Spec Kit artefacts for the shared HTTP-client behavior.

@@ -137,6 +137,23 @@ export function hasExpiredUrlMarker(finalUrl: string): boolean {
   }
 }
 
+const SERVICE_UNAVAILABLE: HeuristicOutcome = { result: 'uncertain', code: 'service_unavailable' };
+
+/**
+ * Vendor outage / maintenance pages served with HTTP 200 (Spec 5028), e.g.
+ * Workday's weekend maintenance page "Workday is currently unavailable. We are
+ * experiencing a service interruption." Matched only in the `<title>` or as a
+ * vendor-outage sentence, so a job page saying a *position* is unavailable
+ * still reads as expired.
+ */
+const SERVICE_UNAVAILABLE_TITLE = /<title>[^<]*(?:is currently unavailable|temporarily unavailable|service unavailable|under (?:scheduled )?maintenance|scheduled maintenance|down for maintenance)[^<]*<\/title>/;
+const SERVICE_UNAVAILABLE_TEXT = /we are experiencing a service interruption|undergoing scheduled maintenance|site is (?:currently )?down for maintenance/;
+
+/** True when the page is a vendor outage/maintenance page rather than the job. */
+export function matchesServiceUnavailable(htmlLower: string, plainTextLower: string): boolean {
+  return SERVICE_UNAVAILABLE_TITLE.test(htmlLower) || SERVICE_UNAVAILABLE_TEXT.test(plainTextLower);
+}
+
 /** True when the lowercased plain text carries a tombstone phrase (FR-7). */
 export function matchesExpiredText(plainTextLower: string): boolean {
   return EXPIRED_TEXT_PATTERNS.some((re) => re.test(plainTextLower));
@@ -166,6 +183,9 @@ export function matchesListingPage(plainTextLower: string): boolean {
  * Classify a 2xx/3xx response body (FR-6..FR-12). Priority order — first
  * match wins:
  *
+ *   0. vendor outage/maintenance page    → uncertain / service_unavailable
+ *      (Spec 5028: such pages are short and would otherwise read as
+ *      `insufficient_content`, i.e. "expired")
  *   1. hard-expired tombstone text       → expired   / expired_text
  *   2. bot-challenge marker              → uncertain / bot_challenge
  *      (BEFORE the short-content rule — challenge interstitials are
@@ -182,6 +202,9 @@ export function classifyBody(
   const htmlLower = (html ?? '').toLowerCase();
   const plainLower = htmlToPlainText(html ?? '').toLowerCase();
 
+  if (matchesServiceUnavailable(htmlLower, plainLower)) {
+    return SERVICE_UNAVAILABLE;
+  }
   if (matchesExpiredText(plainLower)) {
     return EXPIRED_TEXT;
   }

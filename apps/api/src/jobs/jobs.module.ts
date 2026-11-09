@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { StoreAsyncMongoModule } from '@ever-jobs/store-async-mongo';
 import { PluginModule, CircuitBreakerModule } from '@ever-jobs/plugin';
 import { ALL_SOURCE_MODULES } from '@ever-jobs/plugin-sources';
 import { AnalyticsModule } from '@ever-jobs/analytics';
@@ -10,6 +11,8 @@ import { JobsService } from './jobs.service';
 import { JobsAggregator } from './jobs.aggregator';
 import { JobsAsyncStoreService } from './jobs-async-store.service';
 import { JobsController } from './jobs.controller';
+import { LivenessController } from './liveness.controller';
+import { SourcesResolveController } from './sources-resolve.controller';
 import { JobsResolver } from './jobs.resolver';
 import { SourcesHealthController } from './health.controller';
 import { MetricsCircuitBreakerBridge } from './metrics-circuit-breaker.bridge';
@@ -18,6 +21,7 @@ import { HealthSnapshotCron } from './health-snapshot.cron';
 
 @Module({
   imports: [
+    StoreAsyncMongoModule,
     PluginModule,
     ...ALL_SOURCE_MODULES,
     AnalyticsModule,
@@ -38,7 +42,7 @@ import { HealthSnapshotCron } from './health-snapshot.cron';
     // service is registered under `CIRCUIT_BREAKER_TOKEN`).
     CircuitBreakerModule,
   ],
-  controllers: [JobsController, SourcesHealthController],
+  controllers: [JobsController, SourcesHealthController, LivenessController, SourcesResolveController],
   providers: [
     JobsService,
     JobsAggregator,

@@ -89,6 +89,38 @@ export const KEKA_JOBS_API_PATHS = [
 export const KEKA_JOB_DETAIL_PATH_TEMPLATE = '/careers/jobdetails/{jobId}';
 
 /**
+ * Pull the tenant org id out of the `/careers/` shell. The live page fetches
+ * `/ats/documents/{orgId}/careerportal/{file}.html`, whose script is
+ * `api/embedjobs/js/{orgId}` (Spec 5027, verified 2026-11-06).
+ */
+export function extractKekaOrgId(html: string): string | null {
+  // Two live templates (2026-11-07):
+  //   custom portal:  fetch('/ats/documents/{orgId}/careerportal/{file}.html')  (signzy, cars24)
+  //   standard app:   <img src="/ats/documents/{orgId}/orglogo/{file}.png">       (athenainfonomics)
+  const uuid = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
+  const m = html.match(new RegExp(`/ats/documents/${uuid}/careerportal/`, 'i'))
+    ?? html.match(new RegExp(`api/embedjobs/js/${uuid}`, 'i'))
+    ?? html.match(new RegExp(`/ats/documents/${uuid}/`, 'i'));
+  return m ? m[1] : null;
+}
+
+/** First location from the embedjobs `jobLocations` field (JSON string or array). */
+export function parseKekaJobLocations(
+  value: string | Array<{ city?: string | null; state?: string | null; countryName?: string | null; countryCode?: string | null }> | null | undefined,
+): { city: string | null; state: string | null; country: string | null } | null {
+  let arr: unknown = value;
+  if (typeof arr === 'string') {
+    try { arr = JSON.parse(arr); } catch { return null; }
+  }
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  const first = arr[0] as { city?: string | null; state?: string | null; countryName?: string | null; countryCode?: string | null };
+  const city = first.city?.trim() || null;
+  const state = first.state?.trim() || null;
+  const country = first.countryName?.trim() || first.countryCode?.trim() || null;
+  return city || state || country ? { city, state, country } : null;
+}
+
+/**
  * Default internal results cap. Mirrors the sibling ATS adapters: the public DTO
  * default is small, but when a caller omits `resultsWanted` entirely we ingest
  * up to 100 of the tenant's open roles.

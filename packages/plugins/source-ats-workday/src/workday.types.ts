@@ -22,6 +22,8 @@ export interface WorkdayJobDetail {
     postedOn?: string | null;
     jobReqId?: string | null;
     externalUrl?: string | null;
+    /** False when the posting is still visible but closed to applications. */
+    canApply?: boolean | null;
     startDate?: string | null;
     additionalLocations?: string[] | null;
     jobFamily?: Array<{ name?: string }> | null;

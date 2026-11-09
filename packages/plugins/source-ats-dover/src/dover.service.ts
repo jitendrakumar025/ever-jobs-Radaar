@@ -9,12 +9,19 @@ import {
   LocationDto,
   Site,
   DescriptionFormat,
+  CompensationDto,
+  CompensationInterval,
+  JobType,
+  type LivenessJobRef,
+  type LivenessVerdict,
 } from '@ever-jobs/models';
 import {
   createHttpClient,
   htmlToPlainText,
   markdownConverter,
   extractEmails,
+  stripJobIdPrefix,
+  randomSleep,
 } from '@ever-jobs/common';
 import {
   DOVER_HOST,
@@ -26,8 +33,19 @@ import {
   DOVER_REMOTE_REGEX,
   DOVER_DEFAULT_RESULTS,
   DOVER_HEADERS,
+  DOVER_DETAIL_CONCURRENCY,
+  DOVER_DETAIL_BATCH_PAUSE_MS,
+  DOVER_RETRY_OPTIONS,
+  doverCareersPageSlugUrl,
+  doverJobGroupsUrl,
+  doverPortalJobUrl,
+  doverPublicJobUrl,
 } from './dover.constants';
 import {
+  DoverCareersPageClient,
+  DoverJobGroup,
+  DoverJobGroupJob,
+  DoverPortalJob,
   DoverJob,
   DoverFeedJob,
   DoverCareersFeed,
@@ -36,6 +54,21 @@ import {
   DoverJobLocation,
   DoverPostalAddress,
 } from './dover.types';
+
+const DOVER_EMPLOYMENT_TYPES: Readonly<Record<string, JobType>> = {
+  FULL_TIME: JobType.FULL_TIME,
+  PART_TIME: JobType.PART_TIME,
+  CONTRACT: JobType.CONTRACT,
+  INTERNSHIP: JobType.INTERNSHIP,
+};
+
+const DOVER_SALARY_INTERVALS: Readonly<Record<string, CompensationInterval>> = {
+  YEARLY: CompensationInterval.YEARLY,
+  MONTHLY: CompensationInterval.MONTHLY,
+  WEEKLY: CompensationInterval.WEEKLY,
+  DAILY: CompensationInterval.DAILY,
+  HOURLY: CompensationInterval.HOURLY,
+};
 
 /**
  * Dover ATS careers scraper — generic, multi-tenant.
@@ -84,6 +117,7 @@ export class DoverService implements IScraper {
       proxies: input.proxies,
       caCert: input.caCert,
       timeout: input.requestTimeout,
+      ...DOVER_RETRY_OPTIONS,
     });
     client.setHeaders(DOVER_HEADERS);
 
@@ -94,8 +128,13 @@ export class DoverService implements IScraper {
     try {
       this.logger.log(`Fetching Dover careers feed for slug: ${slug}`);
 
-      // The careers feed enumerates every open role for the tenant in one
-      // document; a board-HTML JSON-LD scan is the defensive fallback.
+      // Spec 5031: live careers-page protocol first; the legacy feed and a
+      // board-HTML JSON-LD scan remain as fallbacks.
+      const portal = await this.fetchPortalJobs(client, slug, resultsWanted, input.descriptionFormat);
+      if (portal) {
+        this.logger.log(`Dover total: ${portal.length} jobs for ${slug} (careers-page API)`);
+        return new JobResponseDto(portal);
+      }
       const { jobs, companyName } = await this.fetchJobs(client, slug);
       if (jobs.length === 0) {
         this.logger.log(`Dover tenant "${slug}" has no open roles`);
@@ -121,6 +160,125 @@ export class DoverService implements IScraper {
     } catch (err: any) {
       this.logger.error(`Dover scrape error for ${slug}: ${err.message}`);
       return new JobResponseDto(jobPosts); // partial results
+    }
+  }
+
+  /**
+   * Spec 5031: the careers-page protocol the live boards use:
+   *   slug → client id (`careers-page-slug`) → published jobs (`job-groups`)
+   *   → full job (`inbound/application-portal-job`).
+   * Returns null when the slug is unknown (404), so the caller falls back to
+   * the legacy paths; returns [] for a real tenant with no open roles.
+   */
+  private async fetchPortalJobs(
+    client: ReturnType<typeof createHttpClient>,
+    slug: string,
+    resultsWanted: number,
+    format?: DescriptionFormat,
+  ): Promise<JobPostDto[] | null> {
+    let tenant: DoverCareersPageClient | null = null;
+    try {
+      tenant = (await client.get<DoverCareersPageClient>(doverCareersPageSlugUrl(slug), { responseType: 'json' })).data ?? null;
+    } catch (err: any) {
+      const status = err?.response?.status;
+      if (!status || status >= 500) this.logger.warn(`Dover careers-page lookup failed for "${slug}": ${err?.message ?? err}`);
+      return null;
+    }
+    if (!tenant?.id) return null;
+
+    let groups: DoverJobGroup[] = [];
+    try {
+      const data = (await client.get<DoverJobGroup[]>(doverJobGroupsUrl(tenant.id), { responseType: 'json' })).data;
+      groups = Array.isArray(data) ? data : [];
+    } catch (err: any) {
+      this.logger.warn(`Dover job list failed for "${slug}": ${err?.message ?? err}`);
+      return [];
+    }
+    const seen = new Set<string>();
+    const listed = groups
+      .flatMap((g) => g.jobs ?? [])
+      .filter((j): j is DoverJobGroupJob & { id: string } => !!j.id && j.is_published !== false && j.is_sample !== true)
+      .filter((j) => !seen.has(j.id) && !!seen.add(j.id))
+      .slice(0, resultsWanted);
+
+    const out: JobPostDto[] = [];
+    for (let i = 0; i < listed.length; i += DOVER_DETAIL_CONCURRENCY) {
+      if (i > 0) await randomSleep(DOVER_DETAIL_BATCH_PAUSE_MS, DOVER_DETAIL_BATCH_PAUSE_MS * 2);
+      const batch = listed.slice(i, i + DOVER_DETAIL_CONCURRENCY);
+      const details = await Promise.allSettled(batch.map((j) => client.get<DoverPortalJob>(doverPortalJobUrl(j.id), { responseType: 'json' })));
+      batch.forEach((listedJob, idx) => {
+        const d = details[idx];
+        const detail = d.status === 'fulfilled' ? d.value?.data ?? null : null;
+        if (detail && detail.active === false) return; // closed since the list was built
+        const job = this.normalisePortalJob(listedJob, detail, slug, tenant!);
+        if (!job) return;
+        const post = this.processJob(job, slug, tenant!.name ?? null, format);
+        if (post) out.push(post);
+      });
+    }
+    return out;
+  }
+
+  /** Map a job-groups entry plus its application-portal detail into a `DoverJob`. */
+  private normalisePortalJob(
+    listed: DoverJobGroupJob & { id: string },
+    detail: DoverPortalJob | null,
+    slug: string,
+    tenant: DoverCareersPageClient,
+  ): DoverJob | null {
+    const title = this.cleanText(detail?.title) ?? this.cleanText(listed.title);
+    if (!title) return null;
+    const locations = detail?.locations ?? listed.locations ?? [];
+    const loc = (locations.find((l) => l.is_primary) ?? locations[0])?.location_option ?? null;
+    const workplace = detail?.workplace_type ?? listed.workplace_type ?? null;
+    const comp = detail?.compensation;
+    const domain = this.cleanText(detail?.client_domain);
+    const url = doverPublicJobUrl(this.cleanText(tenant.slug) ?? slug, listed.id);
+    return {
+      jobId: listed.id,
+      url,
+      applyUrl: url,
+      title,
+      companyName: this.cleanText(detail?.client_name) ?? this.cleanText(tenant.name),
+      companyUrl: domain ? (/^https?:\/\//i.test(domain) ? domain : `https://${domain}`) : null,
+      descriptionHtml: this.cleanText(detail?.user_provided_description),
+      description: null,
+      city: this.cleanText(loc?.city),
+      state: this.cleanText(loc?.state),
+      country: this.cleanText(loc?.country),
+      employmentType: this.cleanText(comp?.employment_type),
+      department: null,
+      datePosted: this.parseDate(detail?.created ?? null),
+      isRemote: workplace === 'REMOTE',
+      compensation: comp && (comp.lower_bound != null || comp.upper_bound != null)
+        ? { min: comp.lower_bound ?? null, max: comp.upper_bound ?? null, currency: comp.currency_code ?? null, interval: comp.salary_range_type ?? null }
+        : null,
+    };
+  }
+
+  /**
+   * Spec 5031: `inbound/application-portal-job/{id}`. 404 or `active: false`
+   * means expired; 200 and active means active; anything else is uncertain.
+   */
+  async checkLiveness(job: LivenessJobRef): Promise<LivenessVerdict | null> {
+    const id = stripJobIdPrefix(job.sourceJobId, 'dover-')
+      ?? (job.url.match(/jobs\.dover\.com\/[^/?#]+\/([0-9a-f-]{36})/i) ?? [])[1]
+      ?? null;
+    if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return null;
+    const checkedAt = new Date().toISOString();
+    try {
+      const client = createHttpClient({ timeout: 20 });
+      client.setHeaders(DOVER_HEADERS);
+      const res = await client.get<DoverPortalJob>(doverPortalJobUrl(id), { responseType: 'json', validateStatus: () => true });
+      if (res.status === 404 || res.status === 410) return { url: job.url, result: 'expired', code: 'ats_not_found', httpStatus: res.status, checkedAt };
+      if (res.status === 200 && res.data && typeof res.data === 'object') {
+        return res.data.active === false
+          ? { url: job.url, result: 'expired', code: 'ats_not_found', httpStatus: 200, checkedAt }
+          : { url: job.url, result: 'active', code: 'ats_listed', httpStatus: 200, checkedAt };
+      }
+      return { url: job.url, result: 'uncertain', code: 'http_error', httpStatus: res.status, checkedAt };
+    } catch {
+      return { url: job.url, result: 'uncertain', code: 'fetch_failed', checkedAt };
     }
   }
 
@@ -368,6 +526,10 @@ export class DoverService implements IScraper {
       format,
     );
 
+    const employmentType = this.cleanText(job.employmentType);
+    const jobType = employmentType ? DOVER_EMPLOYMENT_TYPES[employmentType.toUpperCase()] : undefined;
+    const comp = job.compensation;
+
     return new JobPostDto({
       id: `dover-${atsId}`,
       title,
@@ -382,8 +544,19 @@ export class DoverService implements IScraper {
       atsId,
       atsType: 'dover',
       department: this.cleanText(job.department),
-      employmentType: this.cleanText(job.employmentType),
+      employmentType,
       applyUrl: job.applyUrl || jobUrl,
+      // Spec 5031 additions (absent on legacy paths).
+      ...(job.companyUrl ? { companyUrl: job.companyUrl } : {}),
+      ...(jobType ? { jobType: [jobType] } : {}),
+      ...(comp
+        ? { compensation: new CompensationDto({
+            minAmount: comp.min,
+            maxAmount: comp.max,
+            currency: comp.currency ?? undefined,
+            interval: DOVER_SALARY_INTERVALS[(comp.interval ?? '').toUpperCase()] ?? CompensationInterval.YEARLY,
+          }) }
+        : {}),
     });
   }
 

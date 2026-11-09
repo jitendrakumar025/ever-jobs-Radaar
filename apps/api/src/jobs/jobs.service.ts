@@ -4,7 +4,7 @@ import {
   Country, SalarySource, CompensationDto,
   ERR_SOURCE_CIRCUIT_OPEN,
 } from '@ever-jobs/models';
-import { extractSalary, convertToAnnual } from '@ever-jobs/common';
+import { extractSalary, convertToAnnual, inferJobTypes } from '@ever-jobs/common';
 import { ConfigService } from '@nestjs/config';
 import { PluginRegistry, CircuitBreakerInterceptor } from '@ever-jobs/plugin';
 import { MetricsService } from '../metrics/metrics.service';
@@ -169,6 +169,7 @@ export class JobsService implements OnModuleInit {
     // Post-processing: salary enrichment (mirrors Python __init__.py logic)
     for (const job of allJobs) {
       this.postProcessSalary(job, input);
+      this.postProcessJobType(job);
     }
 
     // Sort by site name then by date (most recent first)
@@ -236,6 +237,19 @@ export class JobsService implements OnModuleInit {
     if (!job.compensation?.minAmount) {
       job.salarySource = undefined;
     }
+  }
+
+  /**
+   * Spec 5026: fill `jobType` when the plugin left it empty, using the raw
+   * `employmentType` label or strong title signals. Plugin-provided values
+   * always win, and nothing is set when there is no evidence. Without this,
+   * consumers default every job to full-time (83k of 83k rows in the Ritwiz
+   * JobPost store, 2026-11-06).
+   */
+  private postProcessJobType(job: JobPostDto): void {
+    if (job.jobType && job.jobType.length > 0) return;
+    const inferred = inferJobTypes(job);
+    if (inferred) job.jobType = inferred;
   }
 
   /**

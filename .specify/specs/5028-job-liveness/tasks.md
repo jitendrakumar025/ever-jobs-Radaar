@@ -1,0 +1,29 @@
+# Tasks
+- [x] Models: `LivenessJobRef`, optional `IScraper.checkLiveness`, codes `ats_listed` / `ats_not_found`, `JobPostDto.validThrough`, `LivenessCheckRequestDto`.
+- [x] Common: `checkAtsJobResource`, `stripJobIdPrefix` (+ tests).
+- [x] Greenhouse / Lever / Ashby / SmartRecruiters `checkLiveness` (+ tests, live check 8/8).
+- [x] `POST /api/liveness/check` controller (+ tests).
+- [x] `validThrough` from himalayas, startup.jobs, SuccessFactors, Oracle.
+- [x] Backend: JobPost types, `source_keys` lookup and maintenance, `companySlug` on observations, check scheduling in `upsertJob`.
+- [x] Backend: `liveness-policy.ts`, `verify-liveness.ts`, wired into the scrape cycle; legacy reaper behind `LIVENESS_ENABLED=false`.
+- [x] Backend tests (113/113), typecheck, build; `.env.example` documents the optional vars.
+- [x] Owner-approved one-off backfill, 2026-11-07:
+  - 86,227/86,227 docs updated in 38s;
+  - `source_keys` set from `sources` (1 doc has no usable source id);
+  - liveness counters initialised;
+  - 50,174 active jobs due now;
+  - statuses unchanged;
+  - lookup now uses `JobPost_source_keys_idx` (1 doc examined, 0 ms; previously 83,787 examined, ~130 ms).
+- [x] Unverifiable-only due jobs are handled in bulk, outside the per-run budget (41,688 of 50,174 active), hinted to `{status, liveness_next_check_at}`.
+- [x] Workday smoke test 2026-11-07:
+  - salesforce/wd12: 10/10 with descriptions;
+  - wd1/wd5 tenants were serving "Workday is currently unavailable." (HTTP 200 HTML, weekend maintenance).
+- [x] Added from that test:
+  - Workday maintenance detection (warning instead of a silent empty board);
+  - entity-code company cleanup ("100 Salesforce, Inc." → "Salesforce, Inc.");
+  - Workday `checkLiveness` via the CXS detail API derived from the job URL (live: 200 → active, 404 → expired, maintenance → uncertain);
+  - liveness-http `service_unavailable` rule, so outage pages can never read as "expired".
+- [ ] Re-run the Workday smoke test on wd1/wd5 tenants (Intel, CrowdStrike, NVIDIA, Adobe, Mastercard) outside the maintenance window.
+- [ ] Follow-up: Workday India filtering (`searchText` or per-tenant `locationCountry` facet). Salesforce has 223 India-matching jobs of 1,559.
+- [ ] Deploy ever-jobs before the Backend (the Backend calls the new endpoint).
+- [ ] Follow-up: naukri job-API check; internshala/linkedin site rules; "absent from full ATS board" trigger.

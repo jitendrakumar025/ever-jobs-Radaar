@@ -10,6 +10,95 @@
 
 ---
 
+## Q-5027-1 — Darwinbox / PeopleStrong access
+
+**Context:** Real Indian tenants exist (zepto, rapido, airtel, … on Darwinbox; hdfclife on PeopleStrong). Their job-list APIs return Cloudflare block pages (403), and the Darwinbox careers app uses Turnstile.
+
+**Options:** A: an official data feed or partnership with the vendor or the employers. B: rely on the same jobs syndicated to LinkedIn/Naukri. C: bot-protection evasion (rejected).
+
+**Default — proceeding:** B. Nothing was built.
+
+## Q-5027-2 — Trim the India search-board list
+
+**Context:** Six boards in the Backend India query yield 0% India jobs (DATA), and four are US-only. See `docs/analysis/2026-11-06-india-relevance.md` §3c.
+
+**Default — proceeding:** list unchanged until the owner decides.
+
+**Resolution (2026-11-07):** Owner approved trimming. Removed 11 boards from Backend `config/search-queries.json` (64 → 53 sites):
+- 0% India: devopsjobs, cryptocurrencyjobs, coroflot, greenjobsboard, hackernews;
+- niche: conservationjobs, ecojobs;
+- US-only: talroo, simplyhired, monster, virtualvocations.
+
+undpjobs is kept until its empty-location parsing is fixed, because its India share cannot be measured yet.
+
+## Q-5026-1 — Extra `role_type` values in JobPost
+
+**Context:** ever-jobs now emits part-time/contract/temporary job types. The
+main-repo Prisma `JobPost.role_type` only allows `fulltime | intern`, so the
+Backend has to collapse those types to `fulltime`.
+
+**Options:** A: add `parttime | contract | temporary` to the main schema and the
+Backend mapping. B: keep two values and store the full list in a new field.
+C: leave as is.
+
+**Default — proceeding:** C until the owner decides. Only `intern` is derived.
+
+## Q-5026-2 — Source-observation index and legacy duplicate cleanup
+
+**Context:** The Backend `upsertJob` now looks up `sources.site + sources.sourceJobId`
+first.
+
+`JobPost.sources` is `Json` in the main Prisma schema, so Prisma cannot declare
+an index on `sources.site`. Measured on 2026-11-06, the lookup is a COLLSCAN:
+83,787 docs (888 MB) examined in about 130 ms, for each of the ~5k observations
+written per day.
+
+**Options:** A: create `{ 'sources.site': 1, 'sources.sourceJobId': 1 }` directly in
+Mongo (a Backend `ensureIndexes` or a one-off `createIndex`). The precedent: the
+`external_url_1` unique partial index already exists outside the Prisma schema.
+Then run a dry-run merge of the 336 legacy duplicate groups. B: A without the merge.
+C: drop the source-first lookup.
+
+**Default — proceeding:** B. The index is a deploy prerequisite and still needs
+the owner's action.
+
+## Q-5026-3 — Search-board reaper window
+
+**Context:** Prod marks search-board jobs stale after exactly 30 days unseen
+(`REAPER_STALE_DAYS_SEARCH_BOARD`; the code default is 6). On 2026-11-06,
+32k "active" jobs had not been seen for over 7 days. Board queries fetch only
+30 results per site, so a job's absence is a weak signal.
+
+**Options:** A: lower to 10–14 days. B: keep 30 and add liveness checks
+(`liveness-http`). C: both.
+
+**Default — proceeding:** no change; this is the owner's call.
+
+## Q-5026-4 — Tier A enablement and seed expansion
+
+**Context:** Greenhouse jobs have not been seen since 2026-07-27, and 3 of the 5
+seeds returned 404. 72 verified boards with India roles are listed in Backend
+`config/companies.candidates.json`. Each seed adds up to 200 jobs per cycle to
+enrichment cost.
+
+**Default — proceeding:** fixed the dead seeds only (stripe, airbnb, spotify@lever).
+The owner confirms `ENABLE_TIER_A_SCRAPING` and picks which candidates to add.
+
+## Q-5025 — Durable async-search persistence and retention
+
+**Context:** In-memory search records expire before the consumer retrieves results
+and disappear when the provider restarts.
+
+**Options:** A: Mongo manifests + GridFS in existing Atlas, retain until explicit
+consumer ACK. B: Mongo manifests + external object storage, with additional cloud
+credentials. C: extend in-memory TTL, which does not survive restart.
+
+**Default — proceeding:** A. Reuse existing Atlas and select the database explicitly
+via ASYNC_SEARCH_MONGODB_DB (wize is supported). No age-based expiry before ACK.
+The existing Mongo GridFS driver manages large payload chunks. Pending work is
+rerun under the same ID after lease expiry; browser-page state is not resumed.
+No real database tests are run without explicit approval.
+
 ## Q-WORKABLE-1 — Workable board-name anchor + empty-but-real accounts
 
 **Context:** Spec 1677. The public Workable widget API
@@ -3200,3 +3289,7 @@ Avoids duplication; preserves Spec-Kit conventions.
 **Resolution:** _pending review._
 
 ---
+
+## Q-5025-NULL — Missing async options after BSON persistence
+
+MongoDB converts undefined fields to null by default. Options: normalize only on write; tolerate null only on read; or both. Default — proceeding with both: accept legacy nulls as absent in option parsing and omit undefined fields on new inserts. This preserves existing records without a production migration. Failed searches remain failed and are not automatically requeued.

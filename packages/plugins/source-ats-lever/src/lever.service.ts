@@ -11,8 +11,12 @@ import {
   CompensationInterval,
   Site,
   getCompensationInterval,
+  type LivenessJobRef,
+  type LivenessVerdict,
 } from '@ever-jobs/models';
 import {
+  checkAtsJobResource,
+  stripJobIdPrefix,
   createHttpClient,
   htmlToPlainText,
   extractEmails,
@@ -33,6 +37,14 @@ import { LeverJob } from './lever.types';
 @Injectable()
 export class LeverService implements IScraper {
   private readonly logger = new Logger(LeverService.name);
+
+  /** Spec 5028: `GET api.lever.co/v0/postings/{site}/{id}` (EU tenants on api.eu.lever.co); 404 means closed. */
+  async checkLiveness(job: LivenessJobRef): Promise<LivenessVerdict | null> {
+    const id = stripJobIdPrefix(job.sourceJobId, 'lever-');
+    if (!job.companySlug || !id || !/^[0-9a-f-]{36}$/i.test(id)) return null;
+    const base = /\.eu\.lever\.co/i.test(job.url) ? LEVER_API_URL.replace('api.lever.co', 'api.eu.lever.co') : LEVER_API_URL;
+    return checkAtsJobResource(`${base}/${encodeURIComponent(job.companySlug)}/${id}`, job.url);
+  }
 
   async scrape(input: ScraperInputDto): Promise<JobResponseDto> {
     const companySlug = input.companySlug;

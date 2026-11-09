@@ -9,25 +9,36 @@ import {
   JobPostDto,
   LocationDto,
   Site,
+  DescriptionFormat,
 } from '@ever-jobs/models';
 import {
   createHttpClient,
   randomSleep,
   extractEmails,
+  htmlToPlainText,
+  markdownConverter,
 } from '@ever-jobs/common';
 import {
   TALEO_HEADERS,
-  TALEO_PAGE_SIZE,
   TALEO_DELAY_MIN,
   TALEO_DELAY_MAX,
+  TALEO_DETAIL_CONCURRENCY,
   parseTaleoSlug,
-  buildTaleoSearchUrl,
 } from './taleo.constants';
+import { TaleoJobListItem } from './taleo.types';
 import {
-  TaleoJobListItem,
-  TaleoSearchPayload,
-  TaleoSearchResponse,
-} from './taleo.types';
+  TALEO_ENTERPRISE_PAGE_SIZE,
+  TaleoMappedRequisition,
+  TaleoRequisition,
+  buildTaleoDetailUrl,
+  buildTaleoRestUrl,
+  buildTaleoSearchBody,
+  buildTaleoSearchPageUrl,
+  cookieHeaderFrom,
+  extractTaleoPortalId,
+  mapTaleoRequisition,
+  parseTaleoDescription,
+} from './taleo-enterprise';
 
 @SourcePlugin({
   site: Site.TALEO,
@@ -47,7 +58,6 @@ export class TaleoService implements IScraper {
     }
 
     const { company, careerSection } = parseTaleoSlug(companySlug);
-    const apiUrl = buildTaleoSearchUrl(company);
 
     const client = createHttpClient({
       proxies: input.proxies,
@@ -57,74 +67,81 @@ export class TaleoService implements IScraper {
     client.setHeaders(TALEO_HEADERS);
 
     const resultsWanted = input.resultsWanted ?? 100;
-    const jobPosts: JobPostDto[] = [];
-    let pageNo = 1;
+    const companyName = company.charAt(0).toUpperCase() + company.slice(1);
+    const mapped: TaleoMappedRequisition[] = [];
 
     try {
-      this.logger.log(
-        `Fetching Taleo jobs for ${company} (careerSection: ${careerSection})`,
-      );
+      this.logger.log(`Fetching Taleo jobs for ${company} (careerSection: ${careerSection})`);
 
-      while (jobPosts.length < resultsWanted) {
-        const payload: TaleoSearchPayload = {
-          multilineEnabled: false,
-          sortingSelection: {
-            sortBySelectionParam: 'postedDate',
-            ascendingSortingOrder: 'false',
-          },
-          pageNo,
-          pageSize: TALEO_PAGE_SIZE,
-          keyword: input.searchTerm ?? '',
-          location: input.location ?? '',
-        };
-
-        const response = await client.post(apiUrl, payload);
-        const data: TaleoSearchResponse = response.data ?? {};
-        const listings = data.requisitionList ?? [];
-
-        if (listings.length === 0) break;
-
-        this.logger.log(
-          `Taleo: fetched ${listings.length} jobs on page ${pageNo} for ${company}` +
-            `${data.totalCount ? ` (total: ${data.totalCount})` : ''}`,
-        );
-
-        for (const listing of listings) {
-          if (jobPosts.length >= resultsWanted) break;
-
-          try {
-            const post = this.processListing(
-              listing,
-              company,
-              careerSection,
-            );
-            if (post) {
-              jobPosts.push(post);
-            }
-          } catch (err: any) {
-            this.logger.warn(
-              `Error processing Taleo listing: ${err.message}`,
-            );
-          }
-        }
-
-        // If we got less than page size, no more results
-        if (listings.length < TALEO_PAGE_SIZE) break;
-
-        pageNo++;
-
-        // Respect rate limiting
-        await randomSleep(TALEO_DELAY_MIN, TALEO_DELAY_MAX);
+      // Step 1: the career-section page gives the portal id and session cookies.
+      const searchPage = buildTaleoSearchPageUrl(company, careerSection);
+      const pageRes = await client.get<string>(searchPage, { headers: { Accept: 'text/html' }, responseType: 'text' });
+      const portal = extractTaleoPortalId(String(pageRes.data ?? ''));
+      if (!portal) {
+        this.logger.warn(`Taleo: no public career section "${careerSection}" for ${company} (no portal id)`);
+        return new JobResponseDto([]);
       }
+      const cookie = cookieHeaderFrom(pageRes.headers?.['set-cookie'] as string[] | undefined);
 
-      this.logger.log(`Taleo total: ${jobPosts.length} jobs for ${company}`);
-      return new JobResponseDto(jobPosts);
+      // Step 2: page through the REST job board.
+      let pageNo = 1;
+      while (mapped.length < resultsWanted) {
+        const res = await client.post<any>(
+          buildTaleoRestUrl(company, portal),
+          buildTaleoSearchBody(pageNo, input.searchTerm ?? '', input.location ?? ''),
+          { headers: { ...(cookie ? { Cookie: cookie } : {}), Referer: searchPage, tz: 'GMT+05:30' } },
+        );
+        const list: TaleoRequisition[] = res.data?.requisitionList ?? [];
+        if (!Array.isArray(list) || list.length === 0) break;
+        for (const item of list) {
+          const m = mapTaleoRequisition(item);
+          if (m && mapped.length < resultsWanted) mapped.push(m);
+        }
+        const total = res.data?.pagingData?.totalCount;
+        if (list.length < TALEO_ENTERPRISE_PAGE_SIZE || (typeof total === 'number' && pageNo * TALEO_ENTERPRISE_PAGE_SIZE >= total)) break;
+        pageNo++;
+        await randomSleep(TALEO_DELAY_MIN / 2, TALEO_DELAY_MAX / 2);
+      }
     } catch (err: any) {
       this.logger.error(`Taleo scrape error for ${company}: ${err.message}`);
-      return new JobResponseDto(jobPosts);
+      // Fall through with whatever was listed.
     }
+
+    // Step 3: descriptions from each job page, in small allSettled batches.
+    const jobPosts: JobPostDto[] = [];
+    for (let i = 0; i < mapped.length; i += TALEO_DETAIL_CONCURRENCY) {
+      const batch = mapped.slice(i, i + TALEO_DETAIL_CONCURRENCY);
+      const details = await Promise.allSettled(batch.map((m) =>
+        client.get<string>(buildTaleoDetailUrl(company, careerSection, m.contestNo), { headers: { Accept: 'text/html' }, responseType: 'text' })));
+      batch.forEach((m, idx) => {
+        const d = details[idx];
+        const html = d.status === 'fulfilled' ? parseTaleoDescription(String(d.value.data ?? '')) : null;
+        const description = html
+          ? input.descriptionFormat === DescriptionFormat.HTML ? html
+            : input.descriptionFormat === DescriptionFormat.MARKDOWN ? (markdownConverter(html) ?? htmlToPlainText(html))
+              : htmlToPlainText(html)
+          : null;
+        jobPosts.push(new JobPostDto({
+          id: `taleo-${company}-${m.contestNo}`,
+          title: m.title,
+          companyName,
+          jobUrl: buildTaleoDetailUrl(company, careerSection, m.contestNo),
+          location: m.location ? new LocationDto({ city: m.location }) : null,
+          description,
+          datePosted: m.datePosted,
+          isRemote: /remote/i.test(m.location ?? '') || /\bremote\b/i.test(m.title),
+          emails: extractEmails(description),
+          site: Site.TALEO,
+          atsId: m.contestNo,
+          atsType: 'taleo',
+        }));
+      });
+    }
+    this.logger.log(`Taleo total: ${jobPosts.length} jobs (${jobPosts.filter(j => j.description).length} with description) for ${company}`);
+    return new JobResponseDto(jobPosts);
   }
 
+  /** @deprecated Spec 5027: legacy flat-response mapper, unused since the REST protocol fix. Removal target: 2027-Q1. */
   private processListing(
     listing: TaleoJobListItem,
     company: string,

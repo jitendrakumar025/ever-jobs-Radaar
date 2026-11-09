@@ -5,6 +5,7 @@ module.exports = {
   roots: ['<rootDir>/packages/', '<rootDir>/apps/', '<rootDir>/scripts/'],
   testMatch: ['**/__tests__/**/*.e2e-spec.ts', '**/__tests__/**/*.spec.ts'],
   moduleNameMapper: {
+    '^@ever-jobs/store-async-mongo$': '<rootDir>/packages/plugins/store-async-mongo/src/index.ts',
     '^@ever-jobs/models$': '<rootDir>/packages/models/src/index.ts',
     '^@ever-jobs/common$': '<rootDir>/packages/common/src/index.ts',
     '^@ever-jobs/analytics$': '<rootDir>/packages/analytics/src/index.ts',
@@ -25,6 +26,7 @@ module.exports = {
     '^@ever-jobs/source-naukri$': '<rootDir>/packages/plugins/source-naukri/src/index.ts',
     '^@ever-jobs/source-bdjobs$': '<rootDir>/packages/plugins/source-bdjobs/src/index.ts',
     '^@ever-jobs/source-instahyre$': '<rootDir>/packages/plugins/source-instahyre/src/index.ts',
+    '^@ever-jobs/source-doverjobs$': '<rootDir>/packages/plugins/source-doverjobs/src/index.ts',
     '^@ever-jobs/source-internshala$': '<rootDir>/packages/plugins/source-internshala/src/index.ts',
     '^@ever-jobs/source-exa$': '<rootDir>/packages/plugins/source-exa/src/index.ts',
     '^@ever-jobs/source-upwork$': '<rootDir>/packages/plugins/source-upwork/src/index.ts',

@@ -1068,3 +1068,7 @@ You can also view a full list of our [contributors tracked by GitHub](https://gi
 
 - If you are running any business or doing freelance, check our new project [Ever Gauzy](https://github.com/ever-co/ever-gauzy) - Open Business Management Platform (ERP/CRM/HRM)
 - [We are Hiring: remote TypeScript / NodeJS / NestJS / Angular & React developers](https://github.com/ever-co/jobs#available-positions)
+
+## Durable asynchronous searches
+
+Async submit/poll uses MongoDB/GridFS and requires ASYNC_SEARCH_MONGODB_URI and ASYNC_SEARCH_MONGODB_DB. Results remain until consumer acknowledgement. See [the production runbook](docs/runbooks/durable-async-search.md) for rz-ever-jobs configuration, retention and restart recovery.

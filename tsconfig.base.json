@@ -19,6 +19,7 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "paths": {
+      "@ever-jobs/store-async-mongo": ["packages/plugins/store-async-mongo/src/index.ts"],
       "@ever-jobs/models": ["packages/models/src/index.ts"],
       "@ever-jobs/common": ["packages/common/src/index.ts"],
       "@ever-jobs/plugin": ["packages/plugin/src/index.ts"],
@@ -38,6 +39,7 @@
       "@ever-jobs/source-naukri": ["packages/plugins/source-naukri/src/index.ts"],
       "@ever-jobs/source-bdjobs": ["packages/plugins/source-bdjobs/src/index.ts"],
       "@ever-jobs/source-instahyre": ["packages/plugins/source-instahyre/src/index.ts"],
+      "@ever-jobs/source-doverjobs": ["packages/plugins/source-doverjobs/src/index.ts"],
       "@ever-jobs/source-internshala": ["packages/plugins/source-internshala/src/index.ts"],
       "@ever-jobs/analytics": ["packages/analytics/src/index.ts"],
       "@ever-jobs/source-exa": ["packages/plugins/source-exa/src/index.ts"],

@@ -12,6 +12,9 @@
  *   https://{instance}.successfactors.com/career?company={companyId}&keyword={term}
  */
 
+/** Career Site Builder job pages fetched in parallel per batch (Spec 5027). */
+export const SF_CSB_DETAIL_CONCURRENCY = 4;
+
 /** Default page size for SuccessFactors OData pagination */
 export const SF_PAGE_SIZE = 20;
 

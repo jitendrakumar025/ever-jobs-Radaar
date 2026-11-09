@@ -60,11 +60,27 @@ export interface KekaApiJob {
   postedDate?: string | null;
   createdDate?: string | null;
   publishedDate?: string | null;
+  /** Embedjobs feed (Spec 5027): ISO publish timestamp. */
+  publishedOn?: string | null;
+  /**
+   * Embedjobs feed: JSON-encoded array string, e.g.
+   * `[{"city":"Dubai","state":"DU","countryCode":"AE","countryName":"United Arab Emirates"}]`.
+   */
+  jobLocations?: string | KekaEmbedLocation[] | null;
 
   /** Absolute / relative public detail-page URL, when the feed advertises one. */
   jobDetailUrl?: string | null;
   url?: string | null;
   slug?: string | null;
+}
+
+/** One entry of the embedjobs feed's `jobLocations` array. */
+export interface KekaEmbedLocation {
+  name?: string | null;
+  city?: string | null;
+  state?: string | null;
+  countryCode?: string | null;
+  countryName?: string | null;
 }
 
 /** Envelope shapes the published-jobs feed may wrap its job array in. */
@@ -140,6 +156,8 @@ export interface KekaJob {
 
   /** Tenant company display name (from `hiringOrganization.name`). */
   companyName?: string | null;
+  /** Company website from the careers portal info (Spec 5027). */
+  companyUrl?: string | null;
 
   /** Full job-ad body as HTML. */
   descriptionHtml?: string | null;

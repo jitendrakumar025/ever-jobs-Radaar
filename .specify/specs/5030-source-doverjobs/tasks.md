@@ -1,0 +1,12 @@
+# Tasks
+- [x] Discover the jobs.dover.com API from the site's network calls (list, detail, location lookup, `q`); confirm plain-HTTP access and page size 100.
+- [x] Scaffold `@ever-jobs/source-doverjobs` (constants, types, service, module, index).
+- [x] Register: `Site.DOVER_JOBS`, `ALL_SOURCE_MODULES`, tsconfig path, jest mapper.
+- [x] Country filter on each location's ISO-2 code, free-text location match, `isRemote`, detail hydration, mapping, `checkLiveness`.
+- [x] Unit tests (8) on trimmed live fixtures, plus a live e2e spec. Registry-referencing suites still pass.
+- [x] Live:
+  - India gives 47 jobs from 21 startups, all with descriptions; 28 with INR salary; 4 internships; 11.5 s;
+  - liveness: open → active, unknown → expired.
+- [x] Backend: `doverjobs` added to the India board query.
+- [x] Single-company `dover` ATS plugin repaired: Spec 5031.
+- [x] Detail calls are 2 at a time with pauses and 429 backoff (Dover rate-limits after about 11 rapid requests).

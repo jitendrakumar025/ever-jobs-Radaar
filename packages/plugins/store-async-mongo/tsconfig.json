@@ -1,0 +1,10 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "../../../dist/packages/store-async-mongo",
+    "declaration": true
+  },
+  "include": [
+    "src/**/*"
+  ]
+}

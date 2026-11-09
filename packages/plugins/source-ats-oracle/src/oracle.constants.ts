@@ -64,6 +64,28 @@ export const ORACLE_FINDER_NAME = 'findReqs';
 /** REST resource path used by the live Oracle API (matches upstream Python). */
 export const ORACLE_REST_PATH = '/hcmRestApi/resources/latest/recruitingCEJobRequisitions';
 
+/** Per-requisition detail resource (Spec 5027) — `finder=ById;Id="<id>",siteNumber=<site>`. */
+export const ORACLE_DETAIL_PATH = '/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails';
+
+/** Detail requests in flight per batch. */
+export const ORACLE_DETAIL_CONCURRENCY = 5;
+
+/**
+ * Join the detail item's external HTML sections in reading order
+ * (description → responsibilities → qualifications), falling back to the
+ * short teaser. Returns null when nothing is present.
+ */
+export function oracleDescriptionHtml(
+  item: { ExternalDescriptionStr?: string | null; ExternalResponsibilitiesStr?: string | null; ExternalQualificationsStr?: string | null; ShortDescriptionStr?: string | null } | null | undefined,
+): string | null {
+  if (!item) return null;
+  const parts = [item.ExternalDescriptionStr, item.ExternalResponsibilitiesStr, item.ExternalQualificationsStr]
+    .map((s) => (s ?? '').trim())
+    .filter(Boolean);
+  if (parts.length) return parts.join('\n');
+  return item.ShortDescriptionStr?.trim() || null;
+}
+
 /** Browser-shaped headers so Oracle returns the same payload it would to a real visitor. Matches upstream Python's `session.headers`. */
 export const ORACLE_HEADERS: Record<string, string> = {
   'User-Agent':

@@ -23,3 +23,8 @@ dist/
 
 # Scratch workspace for scheduled-run discovery/enrichment (never committed)
 tmp/
+
+.agents
+.claude
+.codex
+.deploy

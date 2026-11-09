@@ -1,0 +1,63 @@
+{
+ "id": "dab12207-3435-4efa-b420-8132a20bf523",
+ "title": "Demand Generation Manager",
+ "locations": [
+  {
+   "location_type": "IN_OFFICE",
+   "location_option": {
+    "id": "630b76b5-9ad5-4933-88fb-c6a31925f7e0",
+    "display_name": "Cochin, India",
+    "location_type": "CITY",
+    "city": "Cochin",
+    "state": "Kerala",
+    "country": "IN"
+   },
+   "name": "Cochin, India",
+   "is_primary": true
+  }
+ ],
+ "workplace_type": "ONSITE",
+ "employment_type": "FULL_TIME",
+ "compensation": {
+  "upper_bound": 1200000,
+  "lower_bound": 900000,
+  "currency_code": "INR",
+  "open_to_sharing_comp": true,
+  "equity_lower_bound": null,
+  "equity_upper_bound": null,
+  "open_to_sharing_equity": true,
+  "offers_equity": false,
+  "salary_range_type": "YEARLY",
+  "employment_type": "FULL_TIME"
+ },
+ "client": {
+  "id": "d95de1d3-4398-4c4d-aa37-5b10024dfb03",
+  "name": "Needletail",
+  "logo": "https://dover-django.t3.tigrisbucket.io/client-logos/d95de1d3-4398-4c4d-aa37-5b10024dfb03-1770778713-logo.png",
+  "slug": "needletailai",
+  "careers_page_publicly_visible": true
+ },
+ "date_posted": "2026-11-06T12:29:16.754427Z",
+ "last_client_action_on": null,
+ "review_count": 2,
+ "average_rating": 5,
+ "user_provided_description": "<h1>Demand Generation Manager, Needletail AI (Kochi, Kerala, India)</h1><h2>About Needletail AI</h2><p>Needletail AI is a fully managed dental insurance verification service for US dental group practices and DSOs. The team is based in Kochi, Kerala, India. The buyers are in the US: owners, CFOs and RCM leaders at groups with 3 to 25 locations. Marketing here is small, fast, and it sits close to revenue.</p><h2>The role</h2><p>Your north star is one number: 40 new ICP demos a month, reached within your first 90 days. An ICP demo is a held call with a decision-maker at a US dental group or DSO with 3 to 25 locations. Everything in this role, organic and paid, exists to move it.</p><p>You will report to the Head of Growth. You will plan, launch, measure and kill campaigns across search, paid, content, email and the website.</p><p>We are not hiring someone to manage agencies and send weekly decks. We are hiring someone who ships a campaign on Monday, reads the data on Thursday, and has an agent doing the boring half of it by the following week.</p><p>Success at 12 months looks like this: a demo engine that holds 90 or more ICP demos every month without heroics, a clear cost per ICP demo by channel, and a marketing stack where most repeatable work is automated and documented.</p><h2>What you will own</h2><ul><li><p><strong>Campaign engine.</strong> Plan, launch, measure, and scale or kill multi-channel campaigns, built around dental moments like the January benefits rollover.</p></li><li><p><strong>Paid.</strong> Google, Microsoft and LinkedIn Ads: budgets, bids, search terms, creative tests and cost per ICP demo.</p></li><li><p><strong>Organic and AI search.</strong> Direct our SEO agency, own conversion on high-intent pages, and grow how we show up in AI answers.</p></li><li><p><strong>Website and conversion.</strong> Landing pages, demo flow, forms and tests, shipped yourself with AI and no-code tools.</p></li><li><p><strong>Lead magnets and nurture.</strong> Turn tools, guides and reports into offers, and build nurture that turns a download into a booked call.</p></li><li><p><strong>Measurement.</strong> Attribution from first touch to held demo, and a weekly readout of what worked and what comes next.</p></li><li><p><strong>Agents and automation.</strong> Build the AI workflows that handle research, list building, reporting and QA.</p></li><li><p><strong>Partner with outbound and sales.</strong> Feed audiences to outbound, and close the loop on lead qualit",
+ "review_summary": {
+  "review_count": 2,
+  "average_rating": 5,
+  "rating_breakdown": {
+   "1": 0,
+   "2": 0,
+   "3": 0,
+   "4": 0,
+   "5": 100
+  },
+  "interview_difficulty_breakdown": {
+   "VERY_EASY": 0,
+   "EASY": 0,
+   "AVERAGE": 100,
+   "DIFFICULT": 0,
+   "VERY_DIFFICULT": 0
+  }
+ }
+}

@@ -8,17 +8,27 @@ import {
   ScraperInputDto,
   JobResponseDto,
   JobPostDto,
+  LocationDto,
   Site,
   DescriptionFormat,
+  JobType,
 } from '@ever-jobs/models';
 import {
   StartupJobsException,
   markdownConverter,
+  htmlToPlainText,
   extractEmails,
   parseLocationList,
+  parseJobPostingLd,
+  parseEmploymentTypes,
   randomSleep,
 } from '@ever-jobs/common';
-import { STARTUPJOBS_FEED_URL, STARTUPJOBS_HEADERS } from './startupjobs.constants';
+import {
+  STARTUPJOBS_FEED_URL,
+  STARTUPJOBS_HEADERS,
+  STARTUPJOBS_DETAIL_CONCURRENCY,
+  STARTUPJOBS_DETAIL_ATTEMPTS,
+} from './startupjobs.constants';
 import { StartupJobsRssItem } from './startupjobs.types';
 
 @SourcePlugin({
@@ -64,20 +74,96 @@ export class StartupJobsService implements IScraper {
       const term = input.searchTerm.toLowerCase();
       filtered = items.filter((item) => item.title.toLowerCase().includes(term));
     }
+    // Spec 5033: the feed has no type filter; an internship request keeps
+    // intern-titled items (the JSON-LD employmentType then confirms the type).
+    const internship = input.jobType === JobType.INTERNSHIP;
+    if (internship) {
+      // Item titles are "{role} at {company}"; test the role only.
+      const role = (t: string) => (t.lastIndexOf(' at ') > 0 ? t.slice(0, t.lastIndexOf(' at ')) : t);
+      filtered = filtered.filter((item) => /\bintern(ship)?s?\b/i.test(role(item.title)));
+    }
     filtered = filtered.slice(0, limit);
 
     const jobs: JobPostDto[] = [];
     for (const item of filtered) {
       try {
         const job = this.mapItem(item, input.descriptionFormat);
+        if (job && internship) job.jobType = [JobType.INTERNSHIP];
         if (job) jobs.push(job);
       } catch (err: any) {
         this.logger.warn(`Error mapping StartupJobs item "${item.title}": ${err.message}`);
       }
     }
 
+    await this.enrichFromDetailPages(jobs, input);
+
     this.logger.log(`StartupJobs mapped ${jobs.length} jobs`);
     return new JobResponseDto(jobs);
+  }
+
+  /**
+   * Spec 5026: the RSS feed only carries a ~1-sentence snippet (100% of the
+   * 8.5k startupjobs rows in the Ritwiz store were under 300 chars). Each
+   * detail page embeds a schema.org `JobPosting` with the full description,
+   * employment type, structured location and an exact post timestamp
+   * (verified live 2026-11-06).
+   *
+   * Best-effort: the detail pages sit behind an intermittent Cloudflare
+   * challenge, so any failure keeps the feed snippet and moves on. Requests
+   * are batched with `Promise.allSettled` at low concurrency so one blocked
+   * page never fails the scrape.
+   */
+  private async enrichFromDetailPages(jobs: JobPostDto[], input: ScraperInputDto): Promise<void> {
+    let enriched = 0;
+    for (let i = 0; i < jobs.length; i += STARTUPJOBS_DETAIL_CONCURRENCY) {
+      const batch = jobs.slice(i, i + STARTUPJOBS_DETAIL_CONCURRENCY);
+      const outcomes = await Promise.allSettled(
+        batch.map(async (job) => {
+          const html = await this.fetchImpersonated(job.jobUrl, input.proxies?.[0], STARTUPJOBS_DETAIL_ATTEMPTS);
+          return this.applyDetail(job, html, input.descriptionFormat);
+        }),
+      );
+      for (const o of outcomes) {
+        if (o.status === 'fulfilled' && o.value) enriched++;
+      }
+      if (i + STARTUPJOBS_DETAIL_CONCURRENCY < jobs.length) await randomSleep(300, 900);
+    }
+    this.logger.log(`StartupJobs detail enrichment: ${enriched}/${jobs.length} jobs got full JSON-LD data`);
+  }
+
+  /** Merge a detail page's JSON-LD `JobPosting` into the feed-derived job. Returns true when applied. */
+  applyDetail(job: JobPostDto, html: string, format?: DescriptionFormat): boolean {
+    const posting = parseJobPostingLd(html)[0];
+    if (!posting) return false;
+
+    if (posting.description) {
+      const raw = posting.description;
+      job.description =
+        format === DescriptionFormat.PLAIN
+          ? htmlToPlainText(raw)
+          : format === DescriptionFormat.MARKDOWN
+            ? (markdownConverter(raw) ?? raw)
+            : raw;
+      job.emails = extractEmails(job.description) ?? job.emails;
+    }
+    if (posting.employmentType) {
+      job.employmentType = posting.employmentType;
+      const types = parseEmploymentTypes(posting.employmentType);
+      if (types.length > 0) job.jobType = types;
+    }
+    if (posting.datePosted) job.datePosted = posting.datePosted;
+    if (posting.validThrough) job.validThrough = posting.validThrough;
+    if (posting.hiringOrganizationName && !job.companyName) job.companyName = posting.hiringOrganizationName;
+    if (posting.hiringOrganizationUrl) job.companyUrl = posting.hiringOrganizationUrl;
+    // The feed's location label also carries the salary
+    // ("Mountain View, California, U.S. · $100,000 – $135,000 per year"), so
+    // the structured JSON-LD address always wins when present.
+    const loc = posting.locations[0];
+    if (loc && (loc.city || loc.country)) {
+      job.location = new LocationDto({ city: loc.city, state: loc.region, country: loc.country });
+    }
+    if (posting.remote) job.isRemote = true;
+    return true;
   }
 
   private async fetchImpersonated(url: string, proxy?: string, maxAttempts = 3): Promise<string> {

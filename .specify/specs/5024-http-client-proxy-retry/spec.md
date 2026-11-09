@@ -1,5 +1,14 @@
 # Spec 5024: HTTP Client Proxy Retry
 
+| Field | Value |
+| --- | --- |
+| Spec ID | 5024 |
+| Slug | http-client-proxy-retry |
+| Status | implemented |
+| Owner | agent |
+| Created | 2026-07-11 |
+| Last updated | 2026-11-09 |
+
 ## Problem Statement
 
 LinkedIn searches with `linkedinFetchDescription: true` can fail before reaching LinkedIn when the first configured proxy is down or unreachable. The shared `HttpClient` currently retries only selected HTTP status responses and chooses the proxy before the retry loop, so a transient proxy/network failure such as `ETIMEDOUT` aborts the whole source scrape and returns zero jobs.

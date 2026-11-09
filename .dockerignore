@@ -17,3 +17,7 @@ coverage
 .idea
 *.tsbuildinfo
 
+.agents
+.claude
+.codex
+.deploy

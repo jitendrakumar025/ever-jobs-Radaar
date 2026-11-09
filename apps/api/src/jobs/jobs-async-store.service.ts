@@ -1,77 +1,85 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { Injectable, Inject, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  ASYNC_SEARCH_STORE_TOKEN, type IAsyncSearchStore, type AsyncSearchRequest,
+  type AsyncSearchResult, type AsyncSearchRecord, type AsyncSearchClaim,
+} from '@ever-jobs/models';
 
-export type AsyncJobStatus = 'pending' | 'done' | 'failed';
+export type AsyncJobStatus = AsyncSearchRecord['status'];
+export type AsyncJobRecord = AsyncSearchRecord;
 
-export interface AsyncJobRecord<TResult = unknown> {
-  status: AsyncJobStatus;
-  result?: TResult;
-  error?: string;
-  createdAt: number;
-}
-
-const JOB_TTL_MS = 60 * 60 * 1000; // 1h — long enough to survive any reasonable poll cadence + retry
-const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
-
-/**
- * In-memory submit/poll job store — the async counterpart to the existing
- * synchronous `POST /api/jobs/search`. Exists because that endpoint's
- * response time is bounded below by the slowest of N concurrently-fanned-out
- * sources, and Azure Container Apps' ingress has a fixed ~240s timeout that
- * isn't configurable on the Consumption plan (confirmed against Microsoft's
- * own docs) — as `resultsWanted` and the site count grow, a single
- * synchronous call will eventually exceed that no matter how well each
- * individual scraper is optimized. Submit/poll removes the ceiling: the
- * submit call returns in milliseconds, and the actual scrape runs in the
- * background under this process's own generous internal timeouts.
- *
- * In-memory, not persisted — acceptable today because `aca-ever-jobs` runs
- * as a single always-on replica (`minReplicas: maxReplicas: 1`, confirmed
- * live), so there's no risk of a poll landing on a different instance than
- * the one running the job. A restart mid-job does lose it — the caller
- * (Backend's `EverJobsClient`) treats a missing/never-resolving job as a
- * failure and the caller can resubmit. If this app ever needs >1 replica,
- * this needs to move to Redis (Backend already runs one) or Mongo before
- * that happens, not after.
- */
+/** Durable queue orchestration. Storage failures never fall back to process memory. */
 @Injectable()
-export class JobsAsyncStoreService {
+export class JobsAsyncStoreService implements OnModuleDestroy {
   private readonly logger = new Logger(JobsAsyncStoreService.name);
-  private readonly jobs = new Map<string, AsyncJobRecord>();
+  private handler?: (request: AsyncSearchRequest) => Promise<AsyncSearchResult>;
+  private timer?: ReturnType<typeof setInterval>;
+  private working = false;
+  private stopped = false;
+  private current?: Promise<void>;
 
-  constructor() {
-    setInterval(() => this.sweep(), SWEEP_INTERVAL_MS).unref();
+  constructor(@Inject(ASYNC_SEARCH_STORE_TOKEN) private readonly store: IAsyncSearchStore) {}
+
+  start(handler: (request: AsyncSearchRequest) => Promise<AsyncSearchResult>): void {
+    this.handler = handler;
+    this.timer = setInterval(() => this.kick(), 10_000);
+    this.timer.unref();
+    this.kick();
   }
 
-  create(): string {
-    const jobId = randomUUID();
-    this.jobs.set(jobId, { status: 'pending', createdAt: Date.now() });
-    return jobId;
+  async create(request: AsyncSearchRequest): Promise<string> {
+    const id = await this.store.create(request);
+    this.kick();
+    return id;
   }
 
-  resolve<TResult>(jobId: string, result: TResult): void {
-    const existing = this.jobs.get(jobId);
-    this.jobs.set(jobId, { status: 'done', result, createdAt: existing?.createdAt ?? Date.now() });
+  get(id: string): Promise<AsyncSearchRecord | undefined> { return this.store.get(id); }
+  acknowledge(id: string) { return this.store.acknowledge(id); }
+
+  private kick(): void {
+    if (this.stopped || this.working || !this.handler) return;
+    this.working = true;
+    this.current = this.drain().catch(() => {
+      this.logger.error('Durable async worker failed; pending searches remain recoverable');
+    }).finally(() => { this.working = false; });
   }
 
-  reject(jobId: string, error: string): void {
-    const existing = this.jobs.get(jobId);
-    this.jobs.set(jobId, { status: 'failed', error, createdAt: existing?.createdAt ?? Date.now() });
-  }
-
-  get(jobId: string): AsyncJobRecord | undefined {
-    return this.jobs.get(jobId);
-  }
-
-  private sweep(): void {
-    const cutoff = Date.now() - JOB_TTL_MS;
-    let swept = 0;
-    for (const [jobId, record] of this.jobs) {
-      if (record.createdAt < cutoff) {
-        this.jobs.delete(jobId);
-        swept++;
-      }
+  /** One active search per API instance; Mongo leases fence workers across replicas. */
+  async drain(): Promise<void> {
+    await this.store.cleanupAcknowledged();
+    while (!this.stopped && this.handler) {
+      const claim = await this.store.claim();
+      if (!claim) return;
+      await this.execute(claim);
     }
-    if (swept > 0) this.logger.debug(`Swept ${swept} expired async job record(s)`);
+  }
+
+  private async execute(claim: AsyncSearchClaim): Promise<void> {
+    let lost = false;
+    const heartbeat = setInterval(() => {
+      void this.store.renew(claim).then(ok => { if (!ok) lost = true; }).catch(() => { lost = true; });
+    }, 30_000);
+    const check = () => { if (lost) throw new Error('Async search lease lost'); };
+    try {
+      if (await this.store.restore(claim)) return;
+      let result: AsyncSearchResult;
+      try { result = await this.handler!(claim.request); }
+      catch (error) {
+        check();
+        await this.store.fail(claim, error instanceof Error ? error.message : String(error));
+        this.logger.warn('Async search failed [' + claim.id + ']');
+        return;
+      }
+      check();
+      // Persistence failure is NOT a scrape failure. Leave pending so the next lease can recover the upload.
+      await this.store.complete(claim, result);
+      this.logger.log('Async search done [' + claim.id + ']: ' + result.count + ' jobs (durable)');
+    } finally { clearInterval(heartbeat); }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    // The container may be killed before this resolves. The next instance reclaims after lease expiry.
+    await this.current;
   }
 }

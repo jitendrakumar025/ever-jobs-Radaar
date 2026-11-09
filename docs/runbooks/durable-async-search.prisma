@@ -1,0 +1,18 @@
+// Optional website metadata model. The provider uses the native Mongo driver.
+// Do not add TTL indexes. GridFS files/chunks remain driver-managed.
+model EverJobsAsyncSearch {
+  id             String   @id @map("_id")
+  request        Json?
+  status         String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  leaseUntil     DateTime
+  owner          String?
+  fileId         String?  @db.ObjectId
+  uploadIds      String[] @db.ObjectId
+  error          String?
+  cleanupPending Boolean?
+  acknowledgedAt DateTime?
+  @@index([status, leaseUntil, createdAt], map: "status_1_leaseUntil_1_createdAt_1")
+  @@index([status, cleanupPending], map: "status_1_cleanupPending_1")
+}

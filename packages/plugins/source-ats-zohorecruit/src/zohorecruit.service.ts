@@ -54,7 +54,7 @@ export class ZohoRecruitService implements IScraper {
 
     const host = this.resolveHost(companySlug, input.companyUrl);
     const urlSlug = this.resolveUrlSlug(companySlug, host);
-    const companyName = this.deriveCompanyName(companySlug, host);
+    let companyName = this.deriveCompanyName(companySlug, host);
 
     const client = createHttpClient({
       proxies: input.proxies,
@@ -82,7 +82,8 @@ export class ZohoRecruitService implements IScraper {
         return new JobResponseDto([]);
       }
 
-      this.collect(settled.value, urlSlug, companyName, host, input.descriptionFormat, seen, jobPosts);
+      companyName = settled.value.companyName ?? companyName;
+      this.collect(settled.value.openings, urlSlug, companyName, host, input.descriptionFormat, seen, jobPosts);
 
       const trimmed = jobPosts.slice(0, resultsWanted);
       this.logger.log(`Zoho Recruit total: ${trimmed.length} jobs for ${companyName}`);
@@ -97,10 +98,10 @@ export class ZohoRecruitService implements IScraper {
   private async fetchOpenings(
     client: ReturnType<typeof createHttpClient>,
     url: string,
-  ): Promise<ZohoRecruitJobOpening[]> {
+  ): Promise<{ openings: ZohoRecruitJobOpening[]; companyName: string | null }> {
     const response = await client.get<string>(url);
     const html = typeof response.data === 'string' ? response.data : String(response.data ?? '');
-    return this.parseOpenings(html);
+    return { openings: this.parseOpenings(html), companyName: this.companyFromTitle(html) };
   }
 
   /**
@@ -110,19 +111,19 @@ export class ZohoRecruitService implements IScraper {
    */
   private parseOpenings(html: string): ZohoRecruitJobOpening[] {
     if (!html) return [];
-    // Match the hidden input with id="jobs"; the value attribute may appear
-    // before or after the id attribute, so try both orderings.
-    const patterns = [
-      new RegExp(`<input[^>]*\\bid=["']${ZOHORECRUIT_JOBS_INPUT_ID}["'][^>]*\\bvalue=["']([\\s\\S]*?)["']`, 'i'),
-      new RegExp(`<input[^>]*\\bvalue=["']([\\s\\S]*?)["'][^>]*\\bid=["']${ZOHORECRUIT_JOBS_INPUT_ID}["']`, 'i'),
-    ];
+    // Spec 5027: scan individual `<input …>` tags and read the value of the
+    // one whose id is "jobs". The previous `value=["']([\s\S]*?)["'] … id="jobs"`
+    // regex started at the FIRST hidden input (pageJson, layout, …) and
+    // lazily spanned across tags into the jobs input. On every real page
+    // (4 hidden inputs) that yielded ~8 KB of glued attributes, JSON.parse
+    // failed, and the plugin returned 0 jobs. Zoho entity-encodes the JSON,
+    // so the attribute never contains a raw quote of its own delimiter.
     let raw: string | null = null;
-    for (const pattern of patterns) {
-      const match = pattern.exec(html);
-      if (match && match[1] != null) {
-        raw = match[1];
-        break;
-      }
+    const idRe = new RegExp(`\\bid=["']${ZOHORECRUIT_JOBS_INPUT_ID}["']`, 'i');
+    for (const tag of html.match(/<input\b[^>]*>/gi) ?? []) {
+      if (!idRe.test(tag)) continue;
+      const m = tag.match(/\bvalue="([^"]*)"/i) ?? tag.match(/\bvalue='([^']*)'/i);
+      if (m) { raw = m[1]; break; }
     }
     if (raw == null) return [];
 
@@ -158,6 +159,10 @@ export class ZohoRecruitService implements IScraper {
     out: JobPostDto[],
   ): void {
     for (const opening of openings) {
+      // Zoho seeds new accounts with demo openings titled "… (Sample)".
+      const rawTitle = (opening as { Posting_Title?: string; Job_Opening_Name?: string })?.Posting_Title
+        ?? (opening as { Job_Opening_Name?: string })?.Job_Opening_Name ?? '';
+      if (/\(sample\)\s*$/i.test(rawTitle)) continue;
       try {
         const post = this.processJob(opening, urlSlug, companyName, host, format);
         if (!post) continue;
@@ -235,7 +240,25 @@ export class ZohoRecruitService implements IScraper {
         // Fall through to slug-based host if the URL is malformed.
       }
     }
+    // Spec 5027: Indian tenants live on the .in datacenter (and EU ones on .eu);
+    // accept a full host such as "kissflow.zohorecruit.in" as the slug.
+    const slug = (companySlug ?? '').trim().toLowerCase();
+    if (/^[a-z0-9-]+\.zohorecruit\.(com|in|eu|com\.au|jp|com\.cn)$/.test(slug)) return `https://${slug}`;
     return ZOHORECRUIT_HOST_TEMPLATE.replace('{slug}', encodeURIComponent(companySlug ?? ''));
+  }
+
+  /**
+   * Company display name from the careers page `<title>Jobs at {Name}</title>`
+   * (e.g. "Jobs at Fashnear Technologies Pvt Ltd", "Jobs at Airtel Africa").
+   * Returns null for the generic "Jobs at Careers" title. Zoho subdomains are
+   * claimed by arbitrary accounts (infosys.zohorecruit.in hosts a demo
+   * "Product Analyst (Sample)" job), so the slug alone is not a trustworthy
+   * company name.
+   */
+  private companyFromTitle(html: string): string | null {
+    const m = html.match(/<title>\s*Jobs at\s+([^<]+?)\s*<\/title>/i);
+    const name = m ? this.decodeHtmlEntities(m[1]).trim() : '';
+    return name && !/^careers?$/i.test(name) ? name : null;
   }
 
   /**
@@ -244,7 +267,7 @@ export class ZohoRecruitService implements IScraper {
    * leading subdomain label.
    */
   private resolveUrlSlug(companySlug: string | undefined, host: string): string {
-    if (companySlug) return companySlug;
+    if (companySlug && !companySlug.includes('.')) return companySlug;
     try {
       return new URL(host).host.split('.')[0] || 'careers';
     } catch {
@@ -253,7 +276,7 @@ export class ZohoRecruitService implements IScraper {
   }
 
   private deriveCompanyName(companySlug: string | undefined, host: string): string {
-    let base = companySlug;
+    let base = companySlug && !companySlug.includes('.') ? companySlug : undefined;
     if (!base) {
       try {
         base = new URL(host).host.split('.')[0];

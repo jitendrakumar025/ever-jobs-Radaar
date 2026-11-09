@@ -29,6 +29,8 @@ import {
   KEKA_REMOTE_REGEX,
   KEKA_DEFAULT_RESULTS,
   KEKA_HEADERS,
+  extractKekaOrgId,
+  parseKekaJobLocations,
 } from './keka.constants';
 import {
   KekaApiJob,
@@ -98,8 +100,11 @@ export class KekaService implements IScraper {
     try {
       this.logger.log(`Fetching Keka published jobs from: ${host}`);
 
-      // The published-jobs feed enumerates every open role for the tenant.
-      const rawJobs = await this.fetchJobs(client, host);
+      // Spec 5027: the live careers app uses the "embedjobs" feed keyed by the
+      // tenant's org id. The legacy alias paths below 404 on every tenant
+      // verified 2026-11-06 (signzy, cars24) and are kept only as a fallback.
+      const embed = await this.fetchEmbedJobs(client, host);
+      const rawJobs = embed.jobs.length > 0 ? embed.jobs : await this.fetchJobs(client, host);
       if (rawJobs.length === 0) {
         this.logger.log(`Keka tenant "${tenant}" has no open roles`);
         return new JobResponseDto([]);
@@ -111,6 +116,10 @@ export class KekaService implements IScraper {
       for (const raw of rawJobs) {
         const job = this.normaliseApiJob(raw, host);
         if (!job) continue;
+        // The org name from careerportalinfo makes the per-job detail fetch
+        // unnecessary when the feed already carries the description HTML.
+        if (embed.companyName) job.companyName = embed.companyName;
+        if (embed.companyUrl) job.companyUrl = embed.companyUrl;
         if (seen.has(job.jobId)) continue;
         seen.add(job.jobId);
         normalised.push(job);
@@ -133,6 +142,46 @@ export class KekaService implements IScraper {
       this.logger.error(`Keka scrape error for ${host}: ${err.message}`);
       return new JobResponseDto(jobPosts); // partial results
     }
+  }
+
+  /**
+   * Live Keka careers flow (verified 2026-11-06):
+   *   1. `{host}/careers/` embeds the org id in
+   *      `/ats/documents/{orgId}/careerportal/…` (or `api/embedjobs/js/{orgId}`);
+   *   2. `{host}/careers/api/embedjobs/default/active/{orgId}` returns every
+   *      open role with its full HTML description;
+   *   3. `{host}/careers/api/organization/default/careerportalinfo` returns
+   *      the org `name` and `companyWebsite`.
+   * Unknown tenants redirect to `TenantNotFound.html`, so step 1 finds no org
+   * id and this returns no jobs. Never throws.
+   */
+  private async fetchEmbedJobs(
+    client: ReturnType<typeof createHttpClient>,
+    host: string,
+  ): Promise<{ jobs: KekaApiJob[]; companyName: string | null; companyUrl: string | null }> {
+    const empty = { jobs: [], companyName: null, companyUrl: null };
+    let orgId: string | null = null;
+    try {
+      const shell = await client.get<string>(`${host}/careers/`, { responseType: 'text' });
+      orgId = extractKekaOrgId(typeof shell.data === 'string' ? shell.data : '');
+    } catch {
+      return empty;
+    }
+    if (!orgId) return empty;
+
+    const [jobsRes, infoRes] = await Promise.allSettled([
+      client.get<unknown>(`${host}/careers/api/embedjobs/default/active/${orgId}`, { responseType: 'json' }),
+      client.get<unknown>(`${host}/careers/api/organization/default/careerportalinfo`, { responseType: 'json' }),
+    ]);
+    const jobs = jobsRes.status === 'fulfilled' ? this.extractJobsArray(jobsRes.value.data) : [];
+    const info = infoRes.status === 'fulfilled' && infoRes.value.data && typeof infoRes.value.data === 'object'
+      ? (infoRes.value.data as { name?: string; shortName?: string; companyWebsite?: string })
+      : null;
+    return {
+      jobs,
+      companyName: this.cleanText(info?.name) ?? this.cleanText(info?.shortName),
+      companyUrl: this.cleanText(info?.companyWebsite),
+    };
   }
 
   /**
@@ -197,6 +246,7 @@ export class KekaService implements IScraper {
 
     const url = this.resolveDetailUrl(raw, host, jobId);
     const descriptionHtml = this.cleanText(raw.jobDescription) ?? this.cleanText(raw.description);
+    const embedLoc = parseKekaJobLocations(raw.jobLocations);
 
     return {
       jobId,
@@ -206,9 +256,9 @@ export class KekaService implements IScraper {
       companyName: null,
       descriptionHtml: descriptionHtml ?? null,
       description: null,
-      city: this.cleanText(raw.city) ?? this.cleanText(raw.location),
-      state: this.cleanText(raw.state) ?? this.cleanText(raw.region),
-      country: this.cleanText(raw.country),
+      city: this.cleanText(raw.city) ?? this.cleanText(raw.location) ?? embedLoc?.city ?? null,
+      state: this.cleanText(raw.state) ?? this.cleanText(raw.region) ?? embedLoc?.state ?? null,
+      country: this.cleanText(raw.country) ?? embedLoc?.country ?? null,
       department: this.cleanText(raw.department) ?? this.cleanText(raw.departmentName),
       employmentType: this.normaliseEmploymentType(
         this.cleanText(raw.employmentType) ?? this.cleanText(raw.jobType),
@@ -216,6 +266,7 @@ export class KekaService implements IScraper {
       datePosted:
         this.parseDate(raw.postedDate) ??
         this.parseDate(raw.publishedDate) ??
+        this.parseDate(raw.publishedOn) ??
         this.parseDate(raw.createdDate),
       isRemote: this.resolveRemoteFlag(raw),
     };
@@ -266,6 +317,7 @@ export class KekaService implements IScraper {
       department: this.cleanText(enriched.department),
       employmentType: this.cleanText(enriched.employmentType),
       applyUrl: enriched.canonicalUrl || jobUrl,
+      companyUrl: enriched.companyUrl ?? null,
     });
   }
 

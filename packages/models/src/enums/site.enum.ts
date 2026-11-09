@@ -3483,6 +3483,10 @@ export enum Site {
   // to Naukri) — public JSON search API + JSON-LD job detail pages, both
   // behind a Cloudflare managed challenge (TLS/JA3 impersonation required).
   INSTAHYRE = 'instahyre',
+  // Spec 5030: jobs.dover.com, Dover's public board of verified, actively
+  // hiring startups across all Dover customers (public JSON API, no slug).
+  // Distinct from DOVER, the single-company ATS plugin.
+  DOVER_JOBS = 'doverjobs',
 }
 
 /**

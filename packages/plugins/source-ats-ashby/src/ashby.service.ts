@@ -10,8 +10,12 @@ import {
   Site,
   DescriptionFormat,
   getCompensationInterval,
+  type LivenessJobRef,
+  type LivenessVerdict,
 } from '@ever-jobs/models';
 import {
+  checkAtsJobResource,
+  stripJobIdPrefix,
   createHttpClient,
   HttpClient,
   htmlToPlainText,
@@ -43,6 +47,17 @@ import {
 @Injectable()
 export class AshbyService implements IScraper {
   private readonly logger = new Logger(AshbyService.name);
+
+  /** Spec 5028: `GET jobs.ashbyhq.com/{org}/{id}` returns 200 when open and 404 when gone. */
+  async checkLiveness(job: LivenessJobRef): Promise<LivenessVerdict | null> {
+    const id = stripJobIdPrefix(job.sourceJobId, 'ashby-');
+    if (!job.companySlug || !id || !/^[0-9a-f-]{36}$/i.test(id)) return null;
+    return checkAtsJobResource(
+      `https://jobs.ashbyhq.com/${encodeURIComponent(job.companySlug)}/${id}`,
+      job.url,
+      { accept: 'text/html' },
+    );
+  }
 
   async scrape(input: ScraperInputDto): Promise<JobResponseDto> {
     const companySlug = input.companySlug;

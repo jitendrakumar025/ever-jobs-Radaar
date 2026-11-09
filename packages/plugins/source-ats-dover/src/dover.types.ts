@@ -141,9 +141,67 @@ export interface DoverJobPosting {
  * Normalised view of a single Dover role, assembled from a careers-feed job (or,
  * defensively, a parsed board-page JSON-LD `JobPosting`).
  */
+/** Spec 5031: `careers-page-slug/{slug}` response. */
+export interface DoverCareersPageClient {
+  id?: string | null;
+  name?: string | null;
+  slug?: string | null;
+  logo?: string | null;
+}
+
+/** Spec 5031: a location entry on job-groups / application-portal-job responses. */
+export interface DoverPortalLocation {
+  location_type?: string | null;
+  location_option?: { display_name?: string | null; location_type?: string | null; city?: string | null; state?: string | null; country?: string | null } | null;
+  name?: string | null;
+  is_primary?: boolean | null;
+}
+
+/** Spec 5031: one job inside `job-groups/{clientId}/job-groups`. */
+export interface DoverJobGroupJob {
+  id?: string | null;
+  title?: string | null;
+  locations?: DoverPortalLocation[] | null;
+  workplace_type?: string | null;
+  is_published?: boolean | null;
+  is_sample?: boolean | null;
+}
+
+/** Spec 5031: `job-groups/{clientId}/job-groups` element. */
+export interface DoverJobGroup {
+  id?: string | null;
+  name?: string | null;
+  jobs?: DoverJobGroupJob[] | null;
+}
+
+/** Spec 5031: `inbound/application-portal-job/{jobId}` response. */
+export interface DoverPortalJob {
+  id?: string | null;
+  title?: string | null;
+  client_name?: string | null;
+  client_domain?: string | null;
+  user_provided_description?: string | null;
+  locations?: DoverPortalLocation[] | null;
+  workplace_type?: string | null;
+  compensation?: {
+    lower_bound?: number | null;
+    upper_bound?: number | null;
+    currency_code?: string | null;
+    salary_range_type?: string | null;
+    employment_type?: string | null;
+  } | null;
+  created?: string | null;
+  active?: boolean | null;
+}
+
 export interface DoverJob {
   /** Role id — used as the ATS id. */
   jobId: string;
+
+  /** Spec 5031: company website (from `client_domain`). */
+  companyUrl?: string | null;
+  /** Spec 5031: structured pay range, when published. */
+  compensation?: { min: number | null; max: number | null; currency: string | null; interval: string | null } | null;
 
   /** Absolute public board / apply URL. */
   url: string;

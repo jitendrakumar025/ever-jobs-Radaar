@@ -10,6 +10,9 @@ import {
   CompensationDto,
   Site,
   DescriptionFormat,
+  JobType,
+  type LivenessJobRef,
+  type LivenessVerdict,
 } from '@ever-jobs/models';
 import {
   createHttpClient,
@@ -29,7 +32,18 @@ import {
   buildWorkdayUrl,
   buildWorkdayDetailUrl,
   parseWorkdayPostedOn,
+  isWorkdayUnavailablePage,
+  cleanWorkdayOrgName,
+  workdayDetailApiFromJobUrl,
+  findCountryFacet,
+  findInternFacet,
+  allocateWorkdayQuotas,
+  workdayCountryName,
+  WorkdayFacet,
+  WORKDAY_SWEEP_PROBE_CONCURRENCY,
+  WORKDAY_SWEEP_SCRAPE_CONCURRENCY,
 } from './workday.constants';
+import { WORKDAY_TENANTS } from './workday-tenants';
 import {
   WorkdayJobDetail,
   WorkdayJobListItem,
@@ -46,24 +60,172 @@ import {
 export class WorkdayService implements IScraper {
   private readonly logger = new Logger(WorkdayService.name);
 
+  /**
+   * Spec 5028: job-by-path check through the CXS detail API, derived from the
+   * public job URL alone (no tenant slug needed):
+   *   https://{c}.wd{N}.myworkdayjobs.com/[locale/]{site}/job/…
+   *   → https://{c}.wd{N}.myworkdayjobs.com/wday/cxs/{c}/{site}/job/…
+   * Verified 2026-11-07 on salesforce/wd12: an open job returns 200 JSON with
+   * `jobPostingInfo`; an unknown job returns 404 JSON; a maintenance window
+   * returns 200 HTML, which is reported as `uncertain`, never active.
+   */
+  async checkLiveness(job: LivenessJobRef): Promise<LivenessVerdict | null> {
+    const apiUrl = workdayDetailApiFromJobUrl(job.url);
+    if (!apiUrl) return null;
+    const checkedAt = new Date().toISOString();
+    try {
+      const client = createHttpClient({ timeout: 20 });
+      client.setHeaders(WORKDAY_HEADERS);
+      const res = await client.get(apiUrl, { validateStatus: () => true });
+      const status = res.status;
+      if (status === 404 || status === 410) return { url: job.url, result: 'expired', code: 'ats_not_found', httpStatus: status, checkedAt };
+      if (status >= 200 && status < 300) {
+        if (isWorkdayUnavailablePage(res.data)) return { url: job.url, result: 'uncertain', code: 'service_unavailable', httpStatus: status, checkedAt };
+        const info = (res.data as WorkdayJobDetail | undefined)?.jobPostingInfo;
+        if (!info) return { url: job.url, result: 'uncertain', code: 'http_error', httpStatus: status, checkedAt };
+        // Still published but closed to applications: not proof it is gone.
+        if (info.canApply === false) return { url: job.url, result: 'uncertain', code: 'no_apply_control', httpStatus: status, checkedAt };
+        return { url: job.url, result: 'active', code: 'ats_listed', httpStatus: status, checkedAt };
+      }
+      if (status === 403 || status === 429) return { url: job.url, result: 'uncertain', code: 'access_blocked', httpStatus: status, checkedAt };
+      return { url: job.url, result: 'uncertain', code: 'http_error', httpStatus: status, checkedAt };
+    } catch {
+      return { url: job.url, result: 'uncertain', code: 'fetch_failed', checkedAt };
+    }
+  }
+
+  /**
+   * Modes (Spec 5029):
+   * - `companySlug` set: scrape that tenant; if `location` names a country,
+   *   restrict to it with the tenant's own country facet.
+   * - no `companySlug` but a country `location` (e.g. "India"): sweep every
+   *   tenant in `WORKDAY_TENANTS` for that country and share `resultsWanted`
+   *   fairly between them.
+   * - neither: nothing (refuse to scrape every Workday tenant worldwide).
+   */
   async scrape(input: ScraperInputDto): Promise<JobResponseDto> {
-    const companySlug = input.companySlug;
-    if (!companySlug) {
-      this.logger.warn('No companySlug provided for Workday scraper');
-      return new JobResponseDto([]);
+    const country = workdayCountryName(input.location);
+    const client = createHttpClient({ proxies: input.proxies, caCert: input.caCert, timeout: input.requestTimeout });
+    client.setHeaders(WORKDAY_HEADERS);
+    const resultsWanted = input.resultsWanted ?? 100;
+    // Spec 5033: an internship request adds each tenant's intern facet.
+    const internship = input.jobType === JobType.INTERNSHIP;
+    const tag = (jobs: JobPostDto[]) => {
+      if (internship) for (const j of jobs) j.jobType = [JobType.INTERNSHIP];
+      return new JobResponseDto(jobs);
+    };
+
+    if (input.companySlug) {
+      if (!country && !internship) {
+        return new JobResponseDto(await this.scrapeTenant(client, input.companySlug, resultsWanted, {}, input.descriptionFormat));
+      }
+      const probe = await this.probeCountry(client, input.companySlug, country, { internship });
+      if (probe.outcome !== 'ok') {
+        this.logger.log(`Workday ${input.companySlug}: no ${internship ? 'intern ' : ''}openings${country ? ` in ${country}` : ''} (${probe.outcome})`);
+        return new JobResponseDto([]);
+      }
+      return tag(await this.scrapeTenant(client, input.companySlug, resultsWanted, probe.appliedFacets, input.descriptionFormat));
     }
 
+    if (!country) {
+      this.logger.warn('Workday: no companySlug and no country location; pass e.g. location="India" for the multi-tenant sweep');
+      return new JobResponseDto([]);
+    }
+    return tag(await this.sweepCountry(client, country, resultsWanted, input.descriptionFormat, internship));
+  }
+
+  /**
+   * One request per tenant: is it up, does the site exist, how many openings
+   * in `country` (null = anywhere)? With `internship`, one more request finds
+   * the intern facet under that country filter; tenants without one are 'none'.
+   */
+  async probeCountry(
+    client: ReturnType<typeof createHttpClient>,
+    slug: string,
+    country: string | null,
+    opts: { internship?: boolean } = {},
+  ): Promise<{ outcome: 'ok' | 'none' | 'unavailable' | 'not_found' | 'error'; appliedFacets: Record<string, string[]>; count: number }> {
+    const { company, wdNumber, site } = parseWorkdaySlug(slug);
+    const url = buildWorkdayUrl(company, wdNumber, site);
+    const none = { outcome: 'none' as const, appliedFacets: {}, count: 0 };
+    try {
+      const res = await client.post(url, { appliedFacets: {}, limit: 1, offset: 0, searchText: '' }, { validateStatus: () => true });
+      if (res.status === 404 || res.status === 422) return { outcome: 'not_found', appliedFacets: {}, count: 0 };
+      if (res.status !== 200) return { outcome: 'error', appliedFacets: {}, count: 0 };
+      if (isWorkdayUnavailablePage(res.data)) return { outcome: 'unavailable', appliedFacets: {}, count: 0 };
+      let facets = (res.data as { facets?: WorkdayFacet[] })?.facets;
+      let applied: Record<string, string[]> = {};
+      let count = (res.data as { total?: number })?.total ?? 0;
+      if (country) {
+        const facet = findCountryFacet(facets, country);
+        if (!facet || facet.count <= 0) return none;
+        applied = facet.appliedFacets;
+        count = facet.count;
+      }
+      if (!opts.internship) return { outcome: 'ok', appliedFacets: applied, count };
+
+      if (country) {
+        const filtered = await client.post(url, { appliedFacets: applied, limit: 1, offset: 0, searchText: '' }, { validateStatus: () => true });
+        if (filtered.status !== 200 || isWorkdayUnavailablePage(filtered.data)) return { outcome: 'error', appliedFacets: {}, count: 0 };
+        facets = (filtered.data as { facets?: WorkdayFacet[] })?.facets;
+      }
+      const intern = findInternFacet(facets);
+      if (!intern || intern.count <= 0) return none;
+      return { outcome: 'ok', appliedFacets: { ...applied, ...intern.appliedFacets }, count: intern.count };
+    } catch {
+      return { outcome: 'error', appliedFacets: {}, count: 0 };
+    }
+  }
+
+  /** Country sweep over the tenant registry: probe all, share the budget fairly, scrape. */
+  private async sweepCountry(
+    client: ReturnType<typeof createHttpClient>,
+    country: string,
+    resultsWanted: number,
+    format?: DescriptionFormat,
+    internship = false,
+  ): Promise<JobPostDto[]> {
+    const probes: Array<{ slug: string; outcome: string; appliedFacets: Record<string, string[]>; count: number }> = [];
+    let next = 0;
+    await Promise.allSettled(Array.from({ length: WORKDAY_SWEEP_PROBE_CONCURRENCY }, async () => {
+      while (next < WORKDAY_TENANTS.length) {
+        const { slug } = WORKDAY_TENANTS[next++];
+        probes.push({ slug, ...(await this.probeCountry(client, slug, country, { internship })) });
+      }
+    }));
+    const tally = probes.reduce<Record<string, number>>((m, p) => ((m[p.outcome] = (m[p.outcome] ?? 0) + 1), m), {});
+    const ok = probes.filter((p) => p.outcome === 'ok');
+    this.logger.log(`Workday ${country}${internship ? ' internship' : ''} sweep: ${WORKDAY_TENANTS.length} tenants ${JSON.stringify(tally)}; ${ok.reduce((a, p) => a + p.count, 0)} openings`);
+    if (tally.unavailable) this.logger.warn(`Workday ${country} sweep: ${tally.unavailable} tenants in maintenance, skipped this run`);
+
+    const quotas = allocateWorkdayQuotas(ok.map((p) => ({ slug: p.slug, count: p.count })), resultsWanted);
+    const jobs: JobPostDto[] = [];
+    const work = ok.filter((p) => quotas.has(p.slug));
+    let w = 0;
+    await Promise.allSettled(Array.from({ length: WORKDAY_SWEEP_SCRAPE_CONCURRENCY }, async () => {
+      while (w < work.length) {
+        const p = work[w++];
+        try {
+          jobs.push(...(await this.scrapeTenant(client, p.slug, quotas.get(p.slug)!, p.appliedFacets, format)));
+        } catch (err: any) {
+          this.logger.warn(`Workday sweep: ${p.slug} failed: ${err?.message ?? err}`);
+        }
+      }
+    }));
+    return jobs;
+  }
+
+  /** List (optionally facet-filtered) + detail-enrich one tenant, up to `cap` jobs. */
+  private async scrapeTenant(
+    client: ReturnType<typeof createHttpClient>,
+    companySlug: string,
+    cap: number,
+    appliedFacets: Record<string, string[]>,
+    format?: DescriptionFormat,
+  ): Promise<JobPostDto[]> {
     const { company, wdNumber, site } = parseWorkdaySlug(companySlug);
     const apiUrl = buildWorkdayUrl(company, wdNumber, site);
-
-    const client = createHttpClient({
-      proxies: input.proxies,
-      caCert: input.caCert,
-      timeout: input.requestTimeout,
-    });
-    client.setHeaders(WORKDAY_HEADERS);
-
-    const resultsWanted = input.resultsWanted ?? 100;
+    const resultsWanted = cap;
     const listingsToEnrich: WorkdayJobListItem[] = [];
     let offset = 0;
 
@@ -72,13 +234,21 @@ export class WorkdayService implements IScraper {
 
       while (listingsToEnrich.length < resultsWanted) {
         const payload = {
-          appliedFacets: {},
+          appliedFacets,
           limit: WORKDAY_PAGE_SIZE,
           offset,
           searchText: '',
         };
 
         const response = await client.post(apiUrl, payload);
+        // Workday answers HTTP 200 with an HTML "Workday is currently
+        // unavailable." page during its weekend maintenance windows (seen
+        // 2026-11-07 on wd1/wd5 while wd12 was up). Say so instead of
+        // silently reporting an empty board.
+        if (isWorkdayUnavailablePage(response.data)) {
+          this.logger.warn(`Workday ${company} (wd${wdNumber}) is unavailable (maintenance page); returning ${listingsToEnrich.length} jobs collected so far`);
+          break;
+        }
         const data: WorkdaySearchResponse = response.data ?? {};
         const listings = data.jobPostings ?? [];
 
@@ -107,14 +277,14 @@ export class WorkdayService implements IScraper {
       this.logger.error(`Workday scrape error for ${company}: ${err.message}`);
     }
 
-    return this.buildResponse(
+    return (await this.buildResponse(
       client,
       listingsToEnrich,
       company,
       wdNumber,
       site,
-      input.descriptionFormat,
-    );
+      format,
+    )).jobs;
   }
 
   private async buildResponse(
@@ -196,8 +366,10 @@ export class WorkdayService implements IScraper {
     if (!title) return null;
     const info = detail?.jobPostingInfo;
     const hiringOrganizationName = detail?.hiringOrganization?.name;
+    // Workday prefixes the legal entity with its internal code
+    // ("100 Salesforce, Inc."); drop a leading numeric code.
     const companyName = hiringOrganizationName?.trim()
-      ? hiringOrganizationName
+      ? cleanWorkdayOrgName(hiringOrganizationName)
       : company;
 
     // Extract job path for URL construction

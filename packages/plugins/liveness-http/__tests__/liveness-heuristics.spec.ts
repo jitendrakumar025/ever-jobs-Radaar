@@ -251,3 +251,17 @@ describe('liveness-heuristics — Spec 721 / T06', () => {
     });
   });
 });
+
+describe('vendor maintenance pages (Spec 5028)', () => {
+  // Real Workday CXS maintenance page text, served with HTTP 200 on 2026-11-07.
+  const WORKDAY_MAINTENANCE = '<!DOCTYPE html><html><head><title>Workday is currently unavailable.</title></head><body>Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.</body></html>';
+
+  it('classifies an outage page as uncertain/service_unavailable, not insufficient_content', () => {
+    expect(classifyBody(WORKDAY_MAINTENANCE)).toEqual({ result: 'uncertain', code: 'service_unavailable' });
+  });
+
+  it('still treats a job page saying the position is unavailable as expired', () => {
+    const html = '<html><head><title>Data Analyst - Acme</title></head><body><h1>Data Analyst</h1><p>Sorry, this job is no longer available.</p></body></html>';
+    expect(classifyBody(html)).toEqual({ result: 'expired', code: 'expired_text' });
+  });
+});

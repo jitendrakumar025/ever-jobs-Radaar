@@ -34,6 +34,10 @@ export interface SmartRecruitersJob {
   experienceLevel?: { id?: string; label?: string } | null;
   typeOfEmployment?: { id?: string; label?: string } | null;
   ref?: string | null;
+  /** Detail endpoint only: the human job page. */
+  postingUrl?: string | null;
+  /** Detail endpoint only: the apply page. */
+  applyUrl?: string | null;
   company?: { name?: string; identifier?: string } | null;
   jobAd?: SmartRecruitersJobAd | null;
 }

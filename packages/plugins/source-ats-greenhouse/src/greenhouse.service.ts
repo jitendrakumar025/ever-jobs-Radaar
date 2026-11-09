@@ -10,8 +10,12 @@ import {
   CompensationInterval,
   Site,
   DescriptionFormat,
+  type LivenessJobRef,
+  type LivenessVerdict,
 } from '@ever-jobs/models';
 import {
+  checkAtsJobResource,
+  stripJobIdPrefix,
   createHttpClient,
   htmlToPlainText,
   decodeHtmlEntities,
@@ -43,6 +47,16 @@ const ENCODED_TAG_RE = new RegExp(`&lt;(?:${BLOCK_TAGS})\\b`, 'i');
 @Injectable()
 export class GreenhouseService implements IScraper {
   private readonly logger = new Logger(GreenhouseService.name);
+
+  /** Spec 5028: `GET boards-api …/boards/{slug}/jobs/{id}`; 404 means closed. */
+  async checkLiveness(job: LivenessJobRef): Promise<LivenessVerdict | null> {
+    const id = stripJobIdPrefix(job.sourceJobId, 'gh-');
+    if (!job.companySlug || !id || !/^\d+$/.test(id)) return null;
+    return checkAtsJobResource(
+      `${GREENHOUSE_API_URL}/${encodeURIComponent(job.companySlug)}/jobs/${id}`,
+      job.url,
+    );
+  }
 
   async scrape(input: ScraperInputDto): Promise<JobResponseDto> {
     const companySlug = input.companySlug;

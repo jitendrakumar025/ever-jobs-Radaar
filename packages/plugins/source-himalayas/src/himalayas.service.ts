@@ -11,6 +11,10 @@ import {
   CompensationInterval,
   Site,
   DescriptionFormat,
+  Country,
+  countryFromString,
+  getCountryDisplayName,
+  JobType,
 } from '@ever-jobs/models';
 import {
   createHttpClient,
@@ -18,7 +22,13 @@ import {
   markdownConverter,
   extractEmails,
 } from '@ever-jobs/common';
-import { HIMALAYAS_API_URL, HIMALAYAS_HEADERS, HIMALAYAS_PAGE_SIZE } from './himalayas.constants';
+import {
+  HIMALAYAS_API_URL,
+  HIMALAYAS_HEADERS,
+  HIMALAYAS_PAGE_SIZE,
+  HIMALAYAS_SEARCH_URL,
+  HIMALAYAS_MAX_SEARCH_PAGES,
+} from './himalayas.constants';
 import { HimalayasJob, HimalayasApiResponse } from './himalayas.types';
 
 @SourcePlugin({
@@ -43,6 +53,16 @@ export class HimalayasService implements IScraper {
     const jobs: JobPostDto[] = [];
     const seenIds = new Set<string>();
     let offset = input.offset ?? 0;
+
+    // Spec 5027: honour a country location via the search endpoint. The
+    // browse feed ignores location, so an India query stored 51k himalayas
+    // jobs of which 3% were India-eligible (2026-11-06 audit).
+    // /jobs/api/search?country=India returns roles open to India-based
+    // candidates (India-restricted + worldwide).
+    const country = this.countryName(input.location);
+    if (country) {
+      return new JobResponseDto(await this.scrapeCountrySearch(client, input, country, resultsWanted));
+    }
 
     while (jobs.length < resultsWanted) {
       const limit = Math.min(HIMALAYAS_PAGE_SIZE, resultsWanted - jobs.length);
@@ -90,6 +110,64 @@ export class HimalayasService implements IScraper {
     return new JobResponseDto(jobs);
   }
 
+  /** Display country name for the search API ("India"), or null when the location is not a country. */
+  private countryName(location?: string | null): string | null {
+    if (!location) return null;
+    try {
+      const c = countryFromString(location);
+      if (c === Country.WORLDWIDE || c === Country.US_CANADA) return null;
+      return getCountryDisplayName(c);
+    } catch {
+      return null;
+    }
+  }
+
+  /** `/jobs/api/search?country=…&page=N[&q=…]`, 20 per page, page-numbered (no cursor). */
+  private async scrapeCountrySearch(
+    client: ReturnType<typeof createHttpClient>,
+    input: ScraperInputDto,
+    country: string,
+    resultsWanted: number,
+  ): Promise<JobPostDto[]> {
+    const jobs: JobPostDto[] = [];
+    const seen = new Set<string>();
+    // Spec 5033: the search API has no employment-type parameter, but
+    // `q=intern` returns intern roles (188 for India, all typed "Intern", on
+    // 2026-11-07). Results are re-checked by employmentType below.
+    const internship = input.jobType === JobType.INTERNSHIP;
+    const q = input.searchTerm?.trim() || (internship ? 'intern' : '');
+    for (let page = 1; jobs.length < resultsWanted && page <= HIMALAYAS_MAX_SEARCH_PAGES; page++) {
+      let rawJobs: HimalayasJob[] = [];
+      try {
+        const res = await client.get<HimalayasApiResponse>(HIMALAYAS_SEARCH_URL, {
+          params: { country, page, ...(q ? { q } : {}) },
+        });
+        rawJobs = res.data?.jobs ?? [];
+        if (page === 1) this.logger.log(`Himalayas search: ${res.data?.totalCount ?? '?'} jobs open to ${country}`);
+      } catch (err: any) {
+        this.logger.error(`Himalayas search error (country=${country}, page=${page}): ${err.message}`);
+        break;
+      }
+      if (rawJobs.length === 0) break;
+      for (const raw of rawJobs) {
+        if (jobs.length >= resultsWanted) break;
+        const id = `himalayas-${raw.guid}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (internship && !/\bintern(ship)?s?\b/i.test(`${raw.employmentType ?? ''} ${raw.title ?? ''}`)) continue;
+        try {
+          const job = this.mapJob(raw, input.descriptionFormat);
+          if (job && internship && !job.jobType?.length) job.jobType = [JobType.INTERNSHIP];
+          if (job) jobs.push(job);
+        } catch (err: any) {
+          this.logger.warn(`Error mapping Himalayas job ${raw.guid}: ${err.message}`);
+        }
+      }
+      if (rawJobs.length < HIMALAYAS_PAGE_SIZE) break;
+    }
+    return jobs;
+  }
+
   private mapJob(raw: HimalayasJob, descriptionFormat?: DescriptionFormat): JobPostDto | null {
     if (!raw.title || !raw.applicationLink) return null;
 
@@ -131,6 +209,12 @@ export class HimalayasService implements IScraper {
       }
     }
 
+    // Spec 5028: Unix-seconds expiry. Lets consumers close the job without an
+    // HTTP check, since himalayas job pages 403 to plain clients.
+    const validThrough = typeof raw.expiryDate === 'number' && raw.expiryDate > 0
+      ? new Date(raw.expiryDate * 1000).toISOString()
+      : null;
+
     return new JobPostDto({
       id: `himalayas-${raw.guid}`,
       title: raw.title,
@@ -142,6 +226,7 @@ export class HimalayasService implements IScraper {
       description,
       compensation,
       datePosted,
+      validThrough,
       isRemote: true,
       employmentType: raw.employmentType ?? null,
       jobLevel: raw.seniority?.join(', ') ?? null,

@@ -9,6 +9,9 @@
 /** Default page size for Taleo pagination */
 export const TALEO_PAGE_SIZE = 25;
 
+/** Job-detail pages fetched in parallel per batch for descriptions (Spec 5027). */
+export const TALEO_DETAIL_CONCURRENCY = 4;
+
 /** Minimum delay between Taleo requests (ms) */
 export const TALEO_DELAY_MIN = 2000;
 

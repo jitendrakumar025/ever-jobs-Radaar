@@ -7,8 +7,9 @@ import {
   LocationDto,
   ScraperInputDto,
   Site,
+  DescriptionFormat,
 } from '@ever-jobs/models';
-import { createHttpClient } from '@ever-jobs/common';
+import { createHttpClient, extractEmails, htmlToPlainText, markdownConverter } from '@ever-jobs/common';
 import {
   ORACLE_DEFAULT_EXPAND,
   ORACLE_DEFAULT_FACETS,
@@ -22,10 +23,14 @@ import {
   ORACLE_MAX_PAGES,
   ORACLE_RECORDS_PER_PAGE,
   ORACLE_REST_PATH,
+  ORACLE_DETAIL_PATH,
+  ORACLE_DETAIL_CONCURRENCY,
+  oracleDescriptionHtml,
 } from './oracle.constants';
 import {
   OracleJobsResponse,
   OracleRequisition,
+  OracleRequisitionDetail,
   OracleTenantContext,
 } from './oracle.types';
 
@@ -143,8 +148,42 @@ export class OracleService implements IScraper {
       if (requisitions.length < ORACLE_RECORDS_PER_PAGE) break;
     }
 
+    // Spec 5027: the list carries no description (the plugin produced 0 chars
+    // for every job). Each requisition's detail endpoint carries the full
+    // description, responsibilities and qualifications HTML.
+    const details = new Map<string, string>();
+    for (let i = 0; i < collected.length; i += ORACLE_DETAIL_CONCURRENCY) {
+      const batch = collected.slice(i, i + ORACLE_DETAIL_CONCURRENCY);
+      const outcomes = await Promise.allSettled(batch.map((r) =>
+        client.get<{ items?: OracleRequisitionDetail[] }>(this.buildDetailUrl(tenant.baseUrl, siteNumber, r.Id))));
+      batch.forEach((r, idx) => {
+        const o = outcomes[idx];
+        const html = o.status === 'fulfilled' ? oracleDescriptionHtml(o.value?.data?.items?.[0]) : null;
+        const fallback = r.ShortDescriptionStr?.trim() || null;
+        if (html || fallback) details.set(r.Id, html ?? fallback!);
+      });
+    }
+
+    // Spec 5027: many tenants return no EmployerName/LegalEmployer, and the
+    // subdomain is a code name ("eeho" for Oracle). The CandidateExperience
+    // site's <title> carries the brand ("Oracle"). It is fetched once, only
+    // when needed.
+    let siteTenant = tenant;
+    if (collected.some((r) => !r.EmployerName && !r.LegalEmployer)) {
+      try {
+        const res = await client.get<string>(
+          `${tenant.baseUrl}/hcmUI/CandidateExperience/en/sites/${encodeURIComponent(siteNumber)}/requisitions`,
+          { headers: { Accept: 'text/html' }, responseType: 'text' },
+        );
+        const title = (String(res?.data ?? '').match(/<title>\s*([^<]{2,80}?)\s*<\/title>/i) ?? [])[1];
+        if (title && !/candidate experience|error|oracle cloud/i.test(title)) siteTenant = { ...tenant, companyName: title };
+      } catch {
+        // Keep the hostname-derived fallback.
+      }
+    }
+
     const jobs: JobPostDto[] = collected.map((r) =>
-      this.toJobPost(r, tenant),
+      this.toJobPost(r, siteTenant, siteNumber, details.get(r.Id) ?? null, input.descriptionFormat),
     );
     this.logger.log(
       `OracleService: ${jobs.length} jobs from ${tenant.domain} (resultsWanted=${resultsWanted}, siteNumber=${siteNumber})`,
@@ -258,6 +297,9 @@ export class OracleService implements IScraper {
   private toJobPost(
     req: OracleRequisition,
     tenant: OracleTenantContext,
+    siteNumber: string,
+    descriptionHtml: string | null,
+    format?: DescriptionFormat,
   ): JobPostDto {
     const location = req.PrimaryLocation
       ? new LocationDto({ city: req.PrimaryLocation })
@@ -265,34 +307,51 @@ export class OracleService implements IScraper {
     const isRemote =
       req.PrimaryLocation?.toLowerCase().includes('remote') ?? false;
 
-    const jobUrl = this.buildJobUrl(req, tenant.baseUrl);
+    const jobUrl = this.buildJobUrl(req, tenant.baseUrl, siteNumber);
+    const description = descriptionHtml
+      ? format === DescriptionFormat.HTML
+        ? descriptionHtml
+        : format === DescriptionFormat.MARKDOWN
+          ? (markdownConverter(descriptionHtml) ?? htmlToPlainText(descriptionHtml))
+          : htmlToPlainText(descriptionHtml)
+      : null;
 
     return new JobPostDto({
       id: `oracle-${req.Id}`,
       title: req.Title,
-      companyName: req.EmployerName ?? tenant.companyName,
+      // The subdomain fallback is a code name ("eeho" = Oracle). Prefer the
+      // employer fields the API actually returns.
+      companyName: req.EmployerName ?? req.LegalEmployer ?? tenant.companyName,
       jobUrl,
       location,
+      description,
+      emails: extractEmails(description),
       isRemote,
       site: Site.ORACLE,
       atsId: req.Id,
       atsType: 'oracle',
       datePosted: req.PostedDate ?? null,
+      validThrough: req.PostingEndDate ?? null,
     });
   }
 
   /**
-   * Build a job-detail URL. Oracle exposes a SEO-friendly path under
-   * `/careers/job/<id>` that all CandidateExperience tenants honour;
-   * we fall back to that pattern unless the upstream payload provided
-   * an explicit `ExternalUrl` (rare).
+   * Build a job-detail URL. `/careers/job/<id>` redirects to the
+   * CandidateExperience 404 page (verified 2026-11-06 on eeho/us2). The
+   * working public path is `/hcmUI/CandidateExperience/en/sites/{site}/job/{id}`.
+   * An explicit upstream `ExternalUrl` still wins.
    */
   private buildJobUrl(
     req: OracleRequisition,
     baseUrl: string,
+    siteNumber: string,
   ): string {
     if (req.ExternalUrl) return req.ExternalUrl;
-    const slug = req.ExternalUrlSeo ?? req.Id;
-    return `${baseUrl}/careers/job/${slug}`;
+    return `${baseUrl}/hcmUI/CandidateExperience/en/sites/${encodeURIComponent(siteNumber)}/job/${encodeURIComponent(req.Id)}`;
+  }
+
+  /** Per-requisition detail endpoint (full description sections). */
+  private buildDetailUrl(baseUrl: string, siteNumber: string, id: string): string {
+    return `${baseUrl}${ORACLE_DETAIL_PATH}?expand=all&onlyData=true&finder=ById;Id=%22${encodeURIComponent(id)}%22,siteNumber=${encodeURIComponent(siteNumber)}`;
   }
 }

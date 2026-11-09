@@ -17,6 +17,12 @@ export class JobPostDto {
   jobType?: JobType[] | null;
   compensation?: CompensationDto | null;
   datePosted?: Date | string | null;
+  /**
+   * Spec 5028: expiry published by the source (schema.org `validThrough`,
+   * himalayas `expiryDate`, Oracle `PostingEndDate`), as an ISO string.
+   * Consumers can close the posting once it has passed, with no HTTP check.
+   */
+  validThrough?: string | null;
   emails?: string[] | null;
   isRemote?: boolean | null;
   listingType?: string | null;

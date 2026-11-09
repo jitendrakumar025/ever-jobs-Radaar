@@ -3,6 +3,58 @@
 > Auto-maintained index of every document under `docs/` and `.specify/`.
 > Update this file whenever a doc is added, renamed, or removed.
 
+## Internship query every scrape cycle (Spec 5033)
+
+- [Specification](../.specify/specs/5033-internship-query/spec.md)
+- [Tasks](../.specify/specs/5033-internship-query/tasks.md)
+
+## Paste a job link → add the company (Spec 5032)
+
+- [Specification](../.specify/specs/5032-ats-url-resolver/spec.md)
+- [Tasks](../.specify/specs/5032-ats-url-resolver/tasks.md)
+
+## Dover ATS plugin repair (Spec 5031)
+
+- [Specification](../.specify/specs/5031-dover-ats-fix/spec.md)
+
+## Dover startup job board source (Spec 5030)
+
+- [Specification](../.specify/specs/5030-source-doverjobs/spec.md)
+- [Tasks](../.specify/specs/5030-source-doverjobs/tasks.md)
+
+## Workday country sweep (Spec 5029)
+
+- [Specification](../.specify/specs/5029-workday-country-sweep/spec.md)
+
+## Verified job liveness (Spec 5028)
+
+- [Specification](../.specify/specs/5028-job-liveness/spec.md)
+- [Tasks](../.specify/specs/5028-job-liveness/tasks.md)
+
+## India-priority ATS fixes (Spec 5027)
+
+- [India relevance: ATS, job boards, foreign companies hiring in India](analysis/2026-11-06-india-relevance.md)
+- [Local scraper health check (ATS + company pages)](analysis/2026-11-06-scraper-health-local.md)
+- [Specification](../.specify/specs/5027-india-ats-fixes/spec.md)
+- [Plan](../.specify/specs/5027-india-ats-fixes/plan.md)
+- [Tasks](../.specify/specs/5027-india-ats-fixes/tasks.md)
+
+## Scraper P0 data-quality fixes (Spec 5026)
+
+- [JobPost audit + new-ATS gap list (2026-11-06)](analysis/2026-11-06-jobpost-quality-and-new-ats.md)
+- [Specification](../.specify/specs/5026-scraper-p0-data-quality/spec.md)
+- [Plan](../.specify/specs/5026-scraper-p0-data-quality/plan.md)
+- [Tasks](../.specify/specs/5026-scraper-p0-data-quality/tasks.md)
+
+## Durable asynchronous search storage (Spec 5025)
+
+- [Specification](../.specify/specs/5025-durable-async-search/spec.md)
+- [Plan](../.specify/specs/5025-durable-async-search/plan.md)
+- [Tasks](../.specify/specs/5025-durable-async-search/tasks.md)
+- [Production runbook and retention contract](runbooks/durable-async-search.md)
+- [Null search-option fix and image-only rollout](runbooks/durable-async-search.md#null-search-option-fix-2026-10-17)
+- [Optional Prisma metadata model](runbooks/durable-async-search.prisma)
+
 ## 0. Top-of-Repo Pointers
 
 | File             | Purpose                                                   |

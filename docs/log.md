@@ -5,6 +5,156 @@
 
 ---
 
+## 2026-11-09 — Interactive run #1 — Internship query every scrape cycle (Spec 5033)
+
+**ever-jobs:** internship modes for the Dover board, himalayas, Naukri, startup.jobs and Workday (each tenant's intern facet under the country filter).
+
+**Ritwiz Backend:** two internship queries in `config/search-queries.json`, `jobType` and `country` passthrough, jobs from those queries stored as `intern`, and `role_type` upgraded on merge. The main query now sends `country: INDIA` too, because Indeed returned nothing without it.
+
+**Live results for 20 requested per board (2026-11-09):**
+
+| Board | Internships | Note |
+|---|---|---|
+| himalayas, Naukri, Internshala, Workday | 20 each | |
+| Dover board | 4 | All India internships on the board |
+| LinkedIn, Indeed | 15 of 15 | Sampled at 15, using keyword `intern`; Indeed also needs the country |
+| startup.jobs | 0 | None in the feed that day |
+| Glassdoor, Google | 0 | Already failing on every query |
+
+**Docs:** added metadata tables to specs 5024–5031 and unique run numbers to same-day log entries, so `npm run lint:docs` passes.
+
+## 2026-11-07 — Interactive run #6 — Paste a job link → add the company (Spec 5032)
+
+**ever-jobs:**
+- `resolveAtsFromUrl` maps job and careers links from 26 ATS link shapes to `{ site, companySlug }`.
+- New `POST /api/sources/resolve` endpoint that resolves links and live-verifies each company.
+
+**Ritwiz Backend:** `npm run add-company -- <links>` appends verified companies to `config/companies.json`. It skips duplicates, sets the India location for country-filtering ATS, and supports `--dry-run`.
+
+**Live:** all 5 owner links resolve and verify with India jobs; Workable short links and non-ATS sites are rejected with reasons.
+
+## 2026-11-07 — Interactive run #5 — Owner-supplied company boards seeded; Keka second template
+
+Verified the owner's five links live through the existing plugins:
+
+| Company | ATS | Result |
+|---|---|---|
+| Innovaccer (`innovaccer-analytics`) | Workable | 50 jobs, 28 in India |
+| Cloud Counselage (`cloud-counselage-pvt-ltd`) | Manatal | 50 jobs, all in India |
+| GrapeCity India (`grapecityindia`) | BambooHR | 2 jobs |
+| Visa (`visa:5:visa_talent_portal`) | Workday | 50 India jobs |
+| Athena Infonomics (`athenainfonomics`) | Keka | 18 jobs, 17 in India (after the fix below) |
+
+**Keka fix:** Athena Infonomics uses the standard Keka careers app, so the org ID appears in an `/ats/documents/{orgId}/orglogo/` path. The extractor now accepts any `/ats/documents/{orgId}/` path.
+
+**Backend:**
+- added the four ATS seeds, plus three India-heavy Dover companies (Peakflo, Kulfi, Needletail);
+- `manatal` and `dover` are now ATS-tier sources;
+- Visa is now a `verified` entry in the Workday registry.
+
+## 2026-11-07 — Interactive run #4 — Dover ATS plugin repaired (Spec 5031)
+
+The single-company `dover` plugin now uses the live careers-page protocol: careers-page slug → company ID → job list → job detail. That brings in full descriptions, company website, salary, job type and liveness checks.
+- **Rate limiting:** Dover returns HTTP 429 after bursts. Detail calls are now 2 at a time with pauses and 4 retries with backoff, in both Dover plugins.
+- **Live:** Peakflo 7/7, Kulfi 7/7, Needletail 7/7, SemiAnalysis 30/30 with descriptions.
+
+## 2026-11-07 — Interactive run #3 — New source: Dover startup job board `doverjobs` (Spec 5030)
+
+Added jobs.dover.com, Dover's public board of verified, actively hiring startups.
+- **API:** the public JSON job-board API, found from the site's own network calls. List calls take 100 jobs per page with a `q` keyword filter; each detail call returns the full HTML description.
+- **India filtering:** done on each location's ISO-2 country code. The site's own country filter missed city-based roles (18 vs 47 India jobs).
+- **Live result:** 47 India jobs from 21 startups, all with descriptions.
+- **Liveness:** each job is checked through its detail endpoint (404 means gone).
+- **Backend:** added to the India board query.
+
+The existing single-company `dover` ATS plugin is still broken; a fix is a follow-up.
+
+## 2026-11-07 — Interactive run #2 — Workday country sweep (Spec 5029)
+
+The Workday plugin can now return all Workday jobs in India without naming a company.
+- **How it works:** it probes a registry of 89 Workday tenants, finds each tenant's own India facet, shares the budget fairly between tenants, and scrapes.
+- **Live run:** 20/20 jobs were located in India and all had descriptions, from Salesforce and Accenture (33,622 India openings). 87 tenants were in Workday's weekend maintenance and were skipped.
+- **Backend:** a new query, `workday` + India, with a budget of 300.
+- **Still to do:** confirm the site names of the 85 `tenant-only` registry entries after maintenance ends.
+
+## 2026-11-07 — Interactive run #1 — Verified job liveness (Spec 5028)
+
+Jobs are no longer staled purely on time.
+
+**ever-jobs:**
+- New `POST /api/liveness/check` endpoint.
+- Optional `IScraper.checkLiveness`, implemented for Greenhouse, Lever, Ashby and SmartRecruiters. Each was verified live: 200 for an open job, 404 for an unknown id.
+- `JobPostDto.validThrough` is now filled from himalayas, startup.jobs, SuccessFactors and Oracle.
+
+**Ritwiz Backend** (uses the new JobPost fields from the main Prisma schema):
+- `source_keys` lookup.
+- A check schedule for each job.
+- A verify step in every scrape cycle: definitive results close a job immediately, heuristic results need two hits, and uncertain results never close one.
+
+All new tests pass in both repos. Nothing is deployed or committed.
+
+**Workday smoke test:**
+- Salesforce (wd12) scraped cleanly: 10/10 jobs with descriptions.
+- The wd1/wd5 tenants were serving Workday's HTTP-200 maintenance page.
+- Added maintenance detection, company-name cleanup, a Workday `checkLiveness` (live: 200 → active, 404 → expired, maintenance → uncertain) and a liveness-http `service_unavailable` rule.
+
+**Backfill (owner-approved, run 2026-11-07 on the prod `JobPost` collection):** all 86,227 docs got `source_keys` and liveness defaults, 50,174 active jobs are now due for checks, and statuses were not changed. The verify step then gained a bulk path for jobs seen only on unverifiable sources, so they no longer consume the per-run check budget.
+
+## 2026-11-06 — Interactive run #2 — India-priority ATS fixes + himalayas country search (Spec 5027)
+
+Fixed the five ATS the owner prioritised for India, each verified against real tenants:
+- **SmartRecruiters:** descriptions, human URLs, country filter.
+- **SuccessFactors:** new Career Site Builder path.
+- **Zoho Recruit:** a parser bug that returned 0 jobs on every real page; `.in` tenants; company name.
+- **Keka:** new embedjobs API.
+- **Taleo:** REST protocol plus descriptions.
+- **Oracle:** descriptions, working URLs, company name.
+
+himalayas now uses its country search, because 97% of its stored jobs were not India-eligible.
+
+Added the India relevance analysis and the local scraper health check. Darwinbox and PeopleStrong are blocked by Cloudflare bot protection and were not bypassed. Temporary live harnesses were removed. Nothing is deployed or committed.
+
+## 2026-11-06 — Interactive run #1 — Scraper P0 data-quality fixes (Spec 5026)
+
+Audited the Ritwiz JobPost store read-only (83k rows) and wrote up the results in
+`docs/analysis/2026-11-06-jobpost-quality-and-new-ats.md`. That doc also has the
+new-ATS gap list.
+
+Changes in ever-jobs:
+- Added shared job-type inference and `JobsService.postProcessJobType`. Before
+  this, the consumer stored 99.96% of jobs as full-time.
+- Internshala now tags internships from the listing URL.
+- startupjobs now enriches each job from its detail page's JSON-LD (full
+  description, employment type, structured location). Before this, the stored
+  description was always the RSS snippet.
+
+Changes in the Ritwiz Backend (`role_type` derivation, source-first identity
+lookup, Tier A seed fix) are recorded in the spec.
+
+New tests pass in both repos. `jobs.service.spec.ts` keeps its 9 pre-existing
+`searchJobs` failures, which happen without this change too. Nothing is deployed
+or committed.
+
+## 2026-10-17 — Interactive run #2 — Fix nullable persisted search options (Spec 5025)
+
+Reproduced the post-scrape toLowerCase TypeError with a local BSON round-trip.
+Handle legacy null options with their original defaults; omit undefined fields
+when inserting new durable requests. Added nine regression cases covering the
+three optional flags, explicit values and nested serialization. All 49 targeted
+provider tests, API typecheck and build pass. No production writes or restart.
+Updated the existing spec/plan/tasks and provider-only deployment runbook.
+
+## 2026-10-17 — Interactive run #1 — Durable async search storage (Spec 5025)
+
+Replaced the process-local async search map with the store-async-mongo feature
+plugin and fenced MongoDB worker leases. Accepted requests persist before 202,
+interrupted requests are recoverable, and completed results use GridFS without
+age-based expiry. Added ingestion acknowledgement and restart-safe payload cleanup.
+Pinned mongodb 7.7.0 (Node >=20.19; deployment uses Node 24); no unrelated dependency
+upgrade was requested. Added local storage/worker/controller tests. The proposed live Atlas test did not
+run; the storage suite now has no live-database path and blocks MongoClient construction.
+Added runbook, optional Prisma manifest model and backend ACK integration.
+
 ## 2026-07-11 — Interactive fix (**HTTP client proxy retry** — Spec 5024)
 
 **Scope:** Fixed the shared `@ever-jobs/common` HTTP client behavior observed during LinkedIn

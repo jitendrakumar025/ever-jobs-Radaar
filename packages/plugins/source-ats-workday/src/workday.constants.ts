@@ -5,6 +5,7 @@
  * The company slug format for Workday is: {company}:{wd_number}:{site}
  * e.g., "tesla:5:Tesla" or "microsoft:1:External"
  */
+import { Country, countryFromString, getCountryDisplayName } from '@ever-jobs/models';
 
 /** Default page size for Workday pagination */
 export const WORKDAY_PAGE_SIZE = 20;
@@ -54,6 +55,177 @@ export function buildWorkdayDetailUrl(
 ): string {
   const path = externalPath.startsWith('/') ? externalPath : `/${externalPath}`;
   return `https://${company}.wd${wdNumber}.myworkdayjobs.com/wday/cxs/${company}/${site}${path}`;
+}
+
+/**
+ * Spec 5028: Workday's maintenance/outage page, served with HTTP 200 and
+ * `text/html` in place of the CXS JSON ("Workday is currently unavailable.
+ * We are experiencing a service interruption.").
+ */
+export function isWorkdayUnavailablePage(data: unknown): boolean {
+  if (typeof data !== 'string') return false;
+  return /workday is currently unavailable|experiencing a service interruption/i.test(data)
+    || /^\s*<!doctype html/i.test(data);
+}
+
+/** "100 Salesforce, Inc." → "Salesforce, Inc." (Workday entity-code prefix). */
+export function cleanWorkdayOrgName(name: string): string {
+  const cleaned = name.trim().replace(/^\d{1,6}\s+(?=\S)/, '');
+  return cleaned || name.trim();
+}
+
+/**
+ * Public job URL → CXS detail API URL, or null when the URL is not a Workday
+ * job page. Handles an optional locale segment ("/en-US/").
+ */
+export function workdayDetailApiFromJobUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(/^https:\/\/([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)(\/job\/[^?#]+)/i);
+  if (!m) return null;
+  const [, company, wd, site, path] = m;
+  return `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}${path}`;
+}
+
+/** Tenants probed in parallel during a country sweep (one small request each). */
+export const WORKDAY_SWEEP_PROBE_CONCURRENCY = 8;
+/** Tenants scraped in parallel during a country sweep (each also fetches details). */
+export const WORKDAY_SWEEP_SCRAPE_CONCURRENCY = 4;
+
+/** "India" → "India" when `location` is a country name, else null (free-text cities are not country filters). */
+export function workdayCountryName(location: string | null | undefined): string | null {
+  if (!location) return null;
+  try {
+    const c = countryFromString(location);
+    if (c === Country.WORLDWIDE || c === Country.US_CANADA) return null;
+    return getCountryDisplayName(c);
+  } catch {
+    return null;
+  }
+}
+
+/** Facet tree as returned by the CXS `jobs` endpoint (values may nest further facets). */
+export interface WorkdayFacet {
+  facetParameter?: string;
+  descriptor?: string;
+  id?: string;
+  count?: number;
+  values?: WorkdayFacet[];
+}
+
+/** Workday's global Country reference id for India (same in every tenant; verified on salesforce and accenture). */
+export const WORKDAY_COUNTRY_IDS: Readonly<Record<string, string>> = {
+  india: 'c4f78be1a8f14da0ab49ce1162348a5e',
+};
+
+/** ISO prefixes some tenants use in location names ("IND.Pune", "IN-KA-Bangalore"). */
+const COUNTRY_LOCATION_PREFIXES: Readonly<Record<string, string[]>> = {
+  india: ['IND', 'IN'],
+};
+
+/**
+ * Spec 5029: build `appliedFacets` that restrict a tenant to one country.
+ *
+ * Tenants name their facets differently: `locationCountry`, or a custom
+ * `CF_-_REC_-_…_Country_…` on Salesforce. So the facet tree is searched for:
+ *   1. a country-level value (global country id, or descriptor equal to the
+ *      country name), giving `{ [param]: [id] }`;
+ *   2. otherwise location values in that country ("India - Bangalore",
+ *      "Bengaluru, India", "IND.Pune"), giving `{ [param]: [ids…] }`.
+ * Returns null when the tenant has no openings in that country.
+ */
+export function findCountryFacet(
+  facets: WorkdayFacet[] | null | undefined,
+  countryName: string,
+): { appliedFacets: Record<string, string[]>; count: number } | null {
+  const name = countryName.trim().toLowerCase();
+  const countryId = WORKDAY_COUNTRY_IDS[name];
+  const prefixes = COUNTRY_LOCATION_PREFIXES[name] ?? [];
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cityRe = new RegExp(`^${esc}\\b|,\\s*${esc}$${prefixes.length ? `|^(?:${prefixes.join('|')})[.\\-]` : ''}`, 'i');
+
+  let country: { param: string; id: string; count: number } | null = null;
+  const cities = new Map<string, { ids: string[]; count: number }>();
+
+  const walk = (list: WorkdayFacet[] | null | undefined) => {
+    for (const f of list ?? []) {
+      for (const v of f.values ?? []) {
+        if (v.values) walk([v]);
+        if (!f.facetParameter || !v.id) continue;
+        const d = (v.descriptor ?? '').trim();
+        if (!country && (v.id === countryId || d.toLowerCase() === name)) {
+          country = { param: f.facetParameter, id: v.id, count: v.count ?? 0 };
+        } else if (cityRe.test(d)) {
+          const c = cities.get(f.facetParameter) ?? { ids: [], count: 0 };
+          c.ids.push(v.id);
+          c.count += v.count ?? 0;
+          cities.set(f.facetParameter, c);
+        }
+      }
+    }
+  };
+  walk(facets);
+
+  const found = country as { param: string; id: string; count: number } | null;
+  if (found) return { appliedFacets: { [found.param]: [found.id] }, count: found.count };
+  const best = [...cities.entries()].sort((a, b) => b[1].count - a[1].count)[0];
+  return best ? { appliedFacets: { [best[0]]: best[1].ids }, count: best[1].count } : null;
+}
+
+/**
+ * Facet values that mark internships. "Trainee" and "Graduate" are left out:
+ * in India those are mostly full-time entry-level roles.
+ */
+export const WORKDAY_INTERN_FACET_RE = /\b(intern|interns|internship|internships|student|students|apprentice|apprenticeship)\b/i;
+
+/**
+ * Spec 5033: a tenant's intern filter. Workday has no standard one; tenants
+ * tag interns in `workerSubType` ("Student / Intern (Fixed Term)"),
+ * `jobFamilyGroup` ("Intern"), `timeType` and so on (Intel, 2026-11-07).
+ * Facet counts follow the facets already applied, so pass a response
+ * filtered by country to get the intern count in that country. Searching
+ * "intern" does not work: it matches "internal" and "international".
+ *
+ * Returns the facet with the most matching openings, or null when the tenant
+ * tags no interns.
+ */
+export function findInternFacet(
+  facets: WorkdayFacet[] | null | undefined,
+): { appliedFacets: Record<string, string[]>; count: number } | null {
+  const byParam = new Map<string, { ids: string[]; count: number }>();
+  const walk = (list: WorkdayFacet[] | null | undefined) => {
+    for (const f of list ?? []) {
+      for (const v of f.values ?? []) {
+        if (v.values) walk([v]);
+        if (!f.facetParameter || !v.id || !(v.count ?? 0)) continue;
+        if (/location/i.test(f.facetParameter) || !WORKDAY_INTERN_FACET_RE.test(v.descriptor ?? '')) continue;
+        const e = byParam.get(f.facetParameter) ?? { ids: [], count: 0 };
+        e.ids.push(v.id);
+        e.count += v.count ?? 0;
+        byParam.set(f.facetParameter, e);
+      }
+    }
+  };
+  walk(facets);
+  const best = [...byParam.entries()].sort((a, b) => b[1].count - a[1].count)[0];
+  return best ? { appliedFacets: { [best[0]]: best[1].ids }, count: best[1].count } : null;
+}
+
+/**
+ * Split `total` jobs across tenants fairly: small tenants get everything
+ * they have, and the rest is shared evenly among the big ones (Accenture
+ * alone has ~33k India openings). Tenants are processed smallest first.
+ */
+export function allocateWorkdayQuotas(counts: Array<{ slug: string; count: number }>, total: number): Map<string, number> {
+  const out = new Map<string, number>();
+  const sorted = counts.filter((c) => c.count > 0).sort((a, b) => a.count - b.count);
+  let remaining = Math.max(0, total);
+  sorted.forEach((c, idx) => {
+    const fair = Math.ceil(remaining / (sorted.length - idx));
+    const q = Math.min(c.count, fair, remaining);
+    if (q > 0) out.set(c.slug, q);
+    remaining -= q;
+  });
+  return out;
 }
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

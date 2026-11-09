@@ -71,6 +71,34 @@ export const DOVER_BOARD_URL_TEMPLATE = 'https://app.dover.com/jobs/{slug}';
  */
 export const DOVER_DEFAULT_RESULTS = 100;
 
+/*
+ * Spec 5031: the live careers-page protocol (observed on jobs.dover.com
+ * 2026-11-07; app.dover.com serves the same API). The old
+ * `/api/v1/careers-page/{slug}` feed above returns 404 for every tenant.
+ *   1. GET /api/v1/careers-page-slug/{slug}          → { id (client id), name, slug, logo } | 404
+ *   2. GET /api/v1/job-groups/{clientId}/job-groups  → [{ name, jobs[{ id, title, locations, workplace_type, is_published, is_sample }] }]
+ *   3. GET /api/v1/inbound/application-portal-job/{jobId}
+ *        → { title, user_provided_description (HTML), locations, compensation, client_name, client_domain, created, active } | 404
+ *      (no trailing slash: with one, the SPA shell answers instead)
+ */
+export const DOVER_API_BASE = 'https://jobs.dover.com/api/v1';
+export const doverCareersPageSlugUrl = (slug: string): string => `${DOVER_API_BASE}/careers-page-slug/${encodeURIComponent(slug)}`;
+export const doverJobGroupsUrl = (clientId: string): string => `${DOVER_API_BASE}/job-groups/${encodeURIComponent(clientId)}/job-groups`;
+export const doverPortalJobUrl = (jobId: string): string => `${DOVER_API_BASE}/inbound/application-portal-job/${encodeURIComponent(jobId)}`;
+/** Public job page (`app.dover.com/apply/{slug}/{id}` redirects here). */
+export const doverPublicJobUrl = (slug: string, jobId: string): string => `https://jobs.dover.com/${encodeURIComponent(slug)}/${encodeURIComponent(jobId)}`;
+/**
+ * Detail calls in flight per batch. Dover rate-limits bursts: about 11 rapid
+ * requests, then HTTP 429 (seen 2026-11-07 on semianalysis, 51 jobs). Keep
+ * batches small, pause between them, and retry 429 with exponential backoff
+ * (DOVER_RETRY_OPTIONS).
+ */
+export const DOVER_DETAIL_CONCURRENCY = 2;
+/** Pause between detail batches (ms, jittered up to 2x). */
+export const DOVER_DETAIL_BATCH_PAUSE_MS = 500;
+/** Shared HTTP client retry policy for Dover APIs (429/5xx). */
+export const DOVER_RETRY_OPTIONS = { retries: 4, retryDelay: 2000, retryBackoff: 'exponential' as const, retryMaxDelay: 16000 };
+
 /** Default request headers. The board host expects a browser-like UA. */
 export const DOVER_HEADERS: Record<string, string> = {
   Accept: 'application/json,text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',

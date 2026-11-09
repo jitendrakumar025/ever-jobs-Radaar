@@ -6,6 +6,11 @@
 // API. The real, public, linked-from-the-homepage feed is this RSS URL.
 export const STARTUPJOBS_FEED_URL = 'https://startup.jobs/feeds/jobs';
 
+/** Detail pages fetched in parallel per batch (kept low: Cloudflare challenges bursts). */
+export const STARTUPJOBS_DETAIL_CONCURRENCY = 3;
+/** Attempts per detail page before falling back to the feed snippet. */
+export const STARTUPJOBS_DETAIL_ATTEMPTS = 2;
+
 export const STARTUPJOBS_HEADERS: Record<string, string> = {
   accept: 'application/rss+xml, application/xml, text/xml, */*',
   'accept-language': 'en-US,en;q=0.9',

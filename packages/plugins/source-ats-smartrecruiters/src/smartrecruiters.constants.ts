@@ -10,3 +10,6 @@ export const SMARTRECRUITERS_HEADERS: Record<string, string> = {
 
 /** Default page size for paginated requests */
 export const SMARTRECRUITERS_PAGE_SIZE = 100;
+
+/** Posting-detail requests in flight per batch (detail carries the job ad + human URL). */
+export const SMARTRECRUITERS_DETAIL_CONCURRENCY = 5;

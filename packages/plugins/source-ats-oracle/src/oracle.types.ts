@@ -31,6 +31,22 @@ export interface OracleRequisition {
   ExternalUrlSeo?: string | null;
   /** Requisition number — alternate ID some Oracle tenants prefer for their UI links. */
   RequisitionNumber?: string | null;
+  /** Legal employer, e.g. "Oracle America, Inc." (Spec 5027: preferred company name). */
+  LegalEmployer?: string | null;
+  /** ~300-char teaser present on list items (fallback description). */
+  ShortDescriptionStr?: string | null;
+  /** Spec 5028: posting end date (ISO date) — mapped to JobPostDto.validThrough. */
+  PostingEndDate?: string | null;
+}
+
+/** `recruitingCEJobRequisitionDetails` item (Spec 5027) — HTML description sections. */
+export interface OracleRequisitionDetail {
+  Id?: string | null;
+  ExternalDescriptionStr?: string | null;
+  ExternalResponsibilitiesStr?: string | null;
+  ExternalQualificationsStr?: string | null;
+  CorporateDescriptionStr?: string | null;
+  ShortDescriptionStr?: string | null;
 }
 
 /** Wrapper object — `response.items[0]`. */

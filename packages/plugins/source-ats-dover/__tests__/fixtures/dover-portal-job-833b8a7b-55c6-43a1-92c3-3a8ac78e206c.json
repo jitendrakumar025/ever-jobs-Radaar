@@ -1,0 +1,37 @@
+{
+ "id": "833b8a7b-55c6-43a1-92c3-3a8ac78e206c",
+ "client_name": "Peakflo",
+ "client_domain": "peakflo.co",
+ "title": "Human Resources (HR) Intern (Paid - India/Remote)",
+ "user_provided_description": "<h3><strong>🚀 Who we are &amp; What we’re building</strong></h3><p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://peakflo.co/\"><strong>Peakflo</strong></a> is a rapidly growing Agentic AI company. We are revolutionising the way global finance teams work with our agentic workflows, and we are actively seeking exceptional talent across diverse disciplines to champion this transformation, uniting multidisciplinary expertise to propel our global strategic vision.</p><ul><li><p><strong>Our Growth Story</strong> : Peakflo is backed by top-tier global accelerators and investors. We are proud alumni of the prestigious <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://www.ycombinator.com/companies/peakflo\"><strong>Y-Combinator (W22)</strong></a> and the <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://www.linkedin.com/posts/peakflo_acceleratedwithgoogle-googlecloudnext-googleforstartups-activity-7193090388700676099-51k9?utm_source=share&amp;utm_medium=member_desktop&amp;rcm=ACoAAEinqmYBcv9VU74nW1zSwa80KJlEKk1ZLFQ\"><strong>Google AI Accelerator</strong></a>. Our momentum and impact have been recognized globally by top tech and finance publications:</p><ul><li><p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://techcrunch.com/2022/07/05/peakflos-bid-to-build-business-payments-for-southeast-asia-attracts-capital-customers/\"><strong>TechCrunch Exclusive: Peakflo’s bid to build business payments for Southeast Asia attracts capital, customers</strong></a></p></li><li><p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://www.pymnts.com/news/investment-tracker/2022/ap-ar-software-firm-peakflo-raises-4-1m-in-seed-funding/\"><strong>PYMNTS: Peakflo Raises $4.1M in Seed Funding to streamline vendo",
+ "locations": [
+  {
+   "location_type": "REMOTE",
+   "location_option": {
+    "id": "31c8794f-c0c5-44bc-ab02-8227994d0512",
+    "display_name": "India",
+    "location_type": "COUNTRY",
+    "city": "",
+    "state": "",
+    "country": "IN"
+   },
+   "name": "India",
+   "is_primary": true
+  }
+ ],
+ "workplace_type": "REMOTE",
+ "compensation": {
+  "upper_bound": 360000,
+  "lower_bound": 240000,
+  "currency_code": "INR",
+  "open_to_sharing_comp": true,
+  "equity_lower_bound": null,
+  "equity_upper_bound": null,
+  "open_to_sharing_equity": false,
+  "offers_equity": false,
+  "salary_range_type": "YEARLY",
+  "employment_type": "INTERNSHIP"
+ },
+ "created": "2026-08-07T07:49:37.119217Z",
+ "active": true
+}

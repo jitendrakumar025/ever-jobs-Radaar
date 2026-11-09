@@ -4,7 +4,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import * as cheerio from 'cheerio';
 import {
   IScraper, ScraperInputDto, JobResponseDto, JobPostDto,
-  LocationDto, DescriptionFormat, Site,
+  LocationDto, DescriptionFormat, Site, JobType,
 } from '@ever-jobs/models';
 import {
   HttpClient, createHttpClient, markdownConverter, plainConverter, randomSleep, extractEmails,
@@ -232,6 +232,15 @@ export class InternshalaService implements IScraper {
       description = extras.join(' | ');
     }
 
+    // Internshala detail URLs say which kind of listing this is:
+    // ".../internship/detail/..." vs ".../job/detail/...". Part-time is shown
+    // as a card tag.
+    const jobType: JobType[] = [];
+    const isPartTime = /\bpart[\s-]?time\b/i.test(cardText);
+    if (/\/internships?\//i.test(jobUrl)) jobType.push(JobType.INTERNSHIP);
+    else if (/\/jobs?\/detail\//i.test(jobUrl) && !isPartTime) jobType.push(JobType.FULL_TIME);
+    if (isPartTime) jobType.push(JobType.PART_TIME);
+
     return new JobPostDto({
       id,
       title,
@@ -241,6 +250,7 @@ export class InternshalaService implements IScraper {
       description,
       isRemote,
       emails,
+      jobType: jobType.length > 0 ? jobType : null,
       site: Site.INTERNSHALA,
     });
   }

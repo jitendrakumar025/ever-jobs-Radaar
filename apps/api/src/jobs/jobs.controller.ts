@@ -12,6 +12,8 @@ import {
   Inject,
   HttpCode,
   NotFoundException,
+  ConflictException,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import {
   ApiOperation,
@@ -23,6 +25,7 @@ import {
 import { Response } from 'express';
 import {
   ScraperInputDto,
+  type AsyncSearchResult,
   JobPostDto,
   JobAnalysisDto,
   LIVENESS_CHECKER_TOKEN,
@@ -37,7 +40,7 @@ import { AnalyticsService } from '@ever-jobs/analytics';
 import { CacheService } from '../cache/cache.service';
 import { JobsAsyncStoreService } from './jobs-async-store.service';
 
-interface SearchResultBody {
+interface SearchResultBody extends AsyncSearchResult {
   count: number;
   jobs: JobPostDto[];
   cached: boolean;
@@ -48,7 +51,7 @@ interface SearchResultBody {
 
 @ApiTags('Jobs')
 @Controller('api/jobs')
-export class JobsController {
+export class JobsController implements OnApplicationBootstrap {
   private readonly logger = new Logger(JobsController.name);
 
   constructor(
@@ -66,6 +69,12 @@ export class JobsController {
     @Inject(LEGITIMACY_CHECKER_TOKEN)
     private readonly legitimacyChecker?: ILegitimacyChecker,
   ) {}
+
+  onApplicationBootstrap(): void {
+    this.asyncStore.start(request => this.runSearch(
+      new ScraperInputDto(request.input), request.dedup, request.liveness, request.legitimacy,
+    ));
+  }
 
   /**
    * POST /api/jobs/search
@@ -192,22 +201,8 @@ export class JobsController {
     @Query('liveness') livenessRaw?: string,
     @Query('legitimacy') legitimacyRaw?: string,
   ): Promise<{ jobId: string }> {
-    const jobId = this.asyncStore.create();
-    this.logger.log(
-      `Async search submitted [${jobId}]: sites=${input.siteType?.join(',') ?? 'all'}, term="${input.searchTerm}", location="${input.location}"`,
-    );
-
-    // Deliberately not awaited — this is the whole point. Runs in the
-    // background; the HTTP response for THIS request has already gone out.
-    this.runSearch(input, dedupRaw, livenessRaw, legitimacyRaw)
-      .then((result) => {
-        this.logger.log(`Async search done [${jobId}]: ${result.jobs.length} jobs`);
-        this.asyncStore.resolve(jobId, result);
-      })
-      .catch((err: any) => {
-        this.logger.error(`Async search failed [${jobId}]: ${err.message}`);
-        this.asyncStore.reject(jobId, err.message ?? String(err));
-      });
+    const jobId = await this.asyncStore.create({ input, dedup: dedupRaw, liveness: livenessRaw, legitimacy: legitimacyRaw });
+    this.logger.log('Async search accepted durably [' + jobId + ']');
 
     return { jobId };
   }
@@ -217,20 +212,31 @@ export class JobsController {
    *
    * Poll for an async search's status/result. `status` is `pending` while
    * the scrape is still running, `done` with `result` populated on success,
-   * or `failed` with `error` set. A jobId that's never been submitted (or
-   * has aged out — records are kept 1h) 404s.
+   * or `failed` with `error` set. Unacknowledged results never expire.
+   * Unknown IDs return 404; acknowledged IDs return an acknowledged tombstone.
    */
   @Get('search/submit/:jobId')
   @ApiOperation({ summary: 'Poll an async job search for its status/result' })
   @ApiParam({ name: 'jobId', description: 'jobId returned by POST /api/jobs/search/submit' })
   @ApiResponse({ status: 200, description: 'Job status — pending, done (with result), or failed (with error)' })
-  @ApiResponse({ status: 404, description: 'Unknown or expired jobId' })
-  getSearchResult(@Param('jobId') jobId: string) {
-    const record = this.asyncStore.get(jobId);
+  @ApiResponse({ status: 404, description: 'Unknown jobId' })
+  async getSearchResult(@Param('jobId') jobId: string) {
+    const record = await this.asyncStore.get(jobId);
     if (!record) {
       throw new NotFoundException(`No async job found for jobId ${jobId}`);
     }
     return record;
+  }
+
+  @Post('search/submit/:jobId/ack')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Acknowledge durable consumer ingestion and release the stored result' })
+  @ApiResponse({ status: 204, description: 'Acknowledged and cleaned; duplicate acknowledgements are safe' })
+  @ApiResponse({ status: 409, description: 'Search has not completed successfully' })
+  async acknowledgeSearch(@Param('jobId') jobId: string): Promise<void> {
+    const status = await this.asyncStore.acknowledge(jobId);
+    if (status === 'missing') throw new NotFoundException('Unknown async search');
+    if (status === 'conflict') throw new ConflictException('Only completed searches can be acknowledged');
   }
 
   /**
@@ -241,15 +247,16 @@ export class JobsController {
    */
   private async runSearch(
     input: ScraperInputDto,
-    dedupRaw?: string,
-    livenessRaw?: string,
-    legitimacyRaw?: string,
+    dedupRaw?: string | null,
+    livenessRaw?: string | null,
+    legitimacyRaw?: string | null,
   ): Promise<SearchResultBody> {
-    const parseBool = (v?: string): boolean =>
-      v !== undefined && ['true', '1', 'yes'].includes(v.toLowerCase());
+    // Older Mongo requests stored absent options as BSON null; preserve their defaults.
+    const parseBool = (v?: string | null): boolean =>
+      v != null && ['true', '1', 'yes'].includes(v.toLowerCase());
     /** Like parseBool but with a configurable default when the param is absent. */
-    const parseBoolWithDefault = (v: string | undefined, fallback: boolean): boolean => {
-      if (v === undefined) return fallback;
+    const parseBoolWithDefault = (v: string | null | undefined, fallback: boolean): boolean => {
+      if (v == null) return fallback;
       const s = v.toLowerCase();
       if (['true', '1', 'yes'].includes(s)) return true;
       if (['false', '0', 'no'].includes(s)) return false;

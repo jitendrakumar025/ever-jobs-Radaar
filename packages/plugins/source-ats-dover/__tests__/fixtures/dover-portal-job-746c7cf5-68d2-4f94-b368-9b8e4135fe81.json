@@ -1,0 +1,37 @@
+{
+ "id": "746c7cf5-68d2-4f94-b368-9b8e4135fe81",
+ "client_name": "Peakflo",
+ "client_domain": "peakflo.co",
+ "title": "Customer Success Manager (Remote - Philippines)",
+ "user_provided_description": "<p><strong>Location:</strong> Philippines (Remote) | <strong>Experience:</strong> 2+ years | <strong>Compensation:</strong> Competitive Market Salary | 🕒 <strong>Working Hours:</strong> 09:00 AM – 06:00 PM Philippine Time (PHT)</p><p></p><h3><strong>🚀 Who we are &amp; What we’re building</strong></h3><p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://peakflo.co/\"><strong>Peakflo</strong></a> is a rapidly growing Agentic AI company. We are revolutionizing the way global finance teams work with our agentic workflows, and we are actively seeking exceptional talent across diverse disciplines to champion this transformation, uniting multidisciplinary expertise to propel our global strategic vision.</p><ul><li><p><strong>Our Growth Story</strong>&nbsp;: Peakflo is backed by top-tier global accelerators and investors. We are proud alumni of the prestigious <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://www.ycombinator.com/companies/peakflo\">Y-Combinator (W22)</a> and the <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://www.linkedin.com/posts/peakflo_acceleratedwithgoogle-googlecloudnext-googleforstartups-activity-7193090388700676099-51k9?utm_source=share&amp;utm_medium=member_desktop&amp;rcm=ACoAAEinqmYBcv9VU74nW1zSwa80KJlEKk1ZLFQ\">Google AI Accelerator</a>. Our momentum and impact have been recognized globally by top tech and finance publications:</p><ul><li><p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://techcrunch.com/2022/07/05/peakflos-bid-to-build-business-payments-for-southeast-asia-attracts-capital-customers/\"><strong>TechCrunch Exclusive:</strong> Peakflo’s bid to build business payments for Southeast Asia attracts capital, customers</a></p></li><li><p><a target=\"_blank\" rel=\"noopener",
+ "locations": [
+  {
+   "location_type": "REMOTE",
+   "location_option": {
+    "id": "c770645b-d851-45c5-a944-869020349a69",
+    "display_name": "Philippines",
+    "location_type": "COUNTRY",
+    "city": "",
+    "state": "",
+    "country": "PH"
+   },
+   "name": "Philippines",
+   "is_primary": false
+  }
+ ],
+ "workplace_type": "REMOTE",
+ "compensation": {
+  "upper_bound": 14500,
+  "lower_bound": 10000,
+  "currency_code": "USD",
+  "open_to_sharing_comp": true,
+  "equity_lower_bound": null,
+  "equity_upper_bound": null,
+  "open_to_sharing_equity": false,
+  "offers_equity": false,
+  "salary_range_type": "YEARLY",
+  "employment_type": "FULL_TIME"
+ },
+ "created": "2026-02-13T12:01:25.811285Z",
+ "active": true
+}

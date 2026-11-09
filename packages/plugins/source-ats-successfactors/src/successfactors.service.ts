@@ -10,13 +10,25 @@ import {
   JobPostDto,
   LocationDto,
   Site,
+  DescriptionFormat,
 } from '@ever-jobs/models';
 import {
   createHttpClient,
   randomSleep,
   htmlToPlainText,
+  markdownConverter,
   extractEmails,
+  parseLocationList,
 } from '@ever-jobs/common';
+import {
+  CSB_PAGE_SIZE,
+  CsbListing,
+  buildCsbSearchUrl,
+  companyFromHost,
+  csbHostFromSlug,
+  parseCsbJobPage,
+  parseCsbSearchPage,
+} from './successfactors-csb';
 import {
   SF_HEADERS,
   SF_PAGE_SIZE,
@@ -25,6 +37,7 @@ import {
   parseSfSlug,
   buildSfODataUrl,
   buildSfCareerUrl,
+  SF_CSB_DETAIL_CONCURRENCY,
 } from './successfactors.constants';
 import { SfJobPosting, SfODataResponse } from './successfactors.types';
 
@@ -45,9 +58,20 @@ export class SuccessFactorsService implements IScraper {
       return new JobResponseDto([]);
     }
 
-    const { instance, companyId } = parseSfSlug(companySlug);
     const resultsWanted = input.resultsWanted ?? 100;
 
+    // Spec 5027: real public SuccessFactors job boards are Career Site Builder
+    // sites on the customer's own host (e.g. "jobs.cargill.com").
+    const csbHost = csbHostFromSlug(companySlug);
+    if (csbHost) {
+      return new JobResponseDto(await this.scrapeCareerSiteBuilder(input, csbHost, resultsWanted));
+    }
+
+    const { instance, companyId } = parseSfSlug(companySlug);
+
+    // Legacy `instance:companyId` path. `{instance}.successfactors.com` is not
+    // a real public host and OData needs auth, so this rarely works. It is
+    // kept for callers with authenticated/legacy setups.
     // Try OData API first
     const odataJobs = await this.scrapeOData(input, instance, companyId, resultsWanted);
     if (odataJobs.length > 0) {
@@ -59,6 +83,75 @@ export class SuccessFactorsService implements IScraper {
     this.logger.log('SuccessFactors: OData returned zero results, falling back to HTML scraping');
     const htmlJobs = await this.scrapeHtml(input, instance, companyId, resultsWanted);
     return new JobResponseDto(htmlJobs);
+  }
+
+  /**
+   * Career Site Builder: page through `/search/` (25 per page), then fetch
+   * each job page for the description in small `Promise.allSettled` batches.
+   * A failed detail keeps the listing without a description.
+   */
+  private async scrapeCareerSiteBuilder(input: ScraperInputDto, host: string, resultsWanted: number): Promise<JobPostDto[]> {
+    const client = createHttpClient({ proxies: input.proxies, caCert: input.caCert, timeout: input.requestTimeout });
+    client.setHeaders({ ...SF_HEADERS, Accept: 'text/html,application/xhtml+xml' });
+
+    const listings: CsbListing[] = [];
+    let startRow = 0;
+    try {
+      while (listings.length < resultsWanted) {
+        const url = buildCsbSearchUrl(host, { keyword: input.searchTerm, location: input.location, startRow });
+        const res = await client.get(url);
+        const { listings: page, total } = parseCsbSearchPage(String(res.data ?? ''));
+        if (page.length === 0) break;
+        listings.push(...page.slice(0, resultsWanted - listings.length));
+        startRow += CSB_PAGE_SIZE;
+        if (page.length < CSB_PAGE_SIZE || (total != null && startRow >= total)) break;
+        await randomSleep(SF_DELAY_MIN / 2, SF_DELAY_MAX / 2);
+      }
+    } catch (err: any) {
+      this.logger.warn(`SuccessFactors CSB search failed for ${host}: ${err.message}`);
+    }
+
+    const posts: JobPostDto[] = [];
+    for (let i = 0; i < listings.length; i += SF_CSB_DETAIL_CONCURRENCY) {
+      const batch = listings.slice(i, i + SF_CSB_DETAIL_CONCURRENCY);
+      const details = await Promise.allSettled(batch.map(l => client.get(`https://${host}${l.path}`)));
+      batch.forEach((l, idx) => {
+        const d = details[idx];
+        const page = d.status === 'fulfilled' ? parseCsbJobPage(String(d.value.data ?? '')) : null;
+        const descriptionHtml = page?.descriptionHtml ?? null;
+        const description = descriptionHtml
+          ? input.descriptionFormat === DescriptionFormat.HTML
+            ? descriptionHtml
+            : input.descriptionFormat === DescriptionFormat.MARKDOWN
+              ? (markdownConverter(descriptionHtml) ?? htmlToPlainText(descriptionHtml))
+              : htmlToPlainText(descriptionHtml)
+          : null;
+        const locationLabel = page?.location ?? l.location ?? null;
+        const { location, remoteMentioned } = parseLocationList([locationLabel]);
+        const listDate = l.date ? new Date(l.date) : null;
+        const datePosted = page?.datePosted
+          ?? (listDate && !isNaN(listDate.getTime()) ? listDate.toISOString().split('T')[0] : null);
+        posts.push(new JobPostDto({
+          id: `sf-${host}-${l.id}`,
+          title: l.title,
+          // CSB has no company field in the list. Use the job page's
+          // hiringOrganization microdata, else the host's second-level label.
+          companyName: page?.companyName ?? companyFromHost(host),
+          jobUrl: `https://${host}${l.path}`,
+          location,
+          description,
+          datePosted,
+          validThrough: page?.validThrough ?? null,
+          ...(remoteMentioned ? { isRemote: true } : {}),
+          emails: extractEmails(description),
+          site: Site.SUCCESSFACTORS,
+          atsId: l.id,
+          atsType: 'successfactors',
+        }));
+      });
+    }
+    this.logger.log(`SuccessFactors CSB: ${posts.length} jobs (${posts.filter(p => p.description).length} with description) for ${host}`);
+    return posts;
   }
 
   private async scrapeOData(

@@ -36,7 +36,17 @@ export type LivenessCode =
   | 'insufficient_content'
   | 'listing_page'
   | 'no_apply_control'
-  | 'fetch_failed';
+  | 'fetch_failed'
+  /** Spec 5028: the ATS API no longer has this job id (404/410). Definitive. */
+  | 'ats_not_found'
+  /** Spec 5028: the ATS API still returns this job id. Definitive. */
+  | 'ats_listed'
+  /**
+   * Spec 5028: a vendor maintenance / outage page instead of the job
+   * (e.g. "Workday is currently unavailable.", served with HTTP 200). Always
+   * `uncertain`. It must never count as evidence the job is gone.
+   */
+  | 'service_unavailable';
 
 /** Per-URL probe outcome. */
 export interface LivenessVerdict {

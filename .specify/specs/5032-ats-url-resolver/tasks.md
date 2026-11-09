@@ -1,0 +1,12 @@
+# Tasks
+- [x] `resolveAtsFromUrl` in `@ever-jobs/common` covering 26 ATS link shapes, plus "no company in link" hints. 36 tests, including the owner's 5 links.
+- [x] `POST /api/sources/resolve` (`SourcesResolveController`): resolve, live-verify with 4 concurrent checks and a 90 s timeout, India count. 3 tests.
+- [x] Backend `src/seeds/companies-file.ts` (plan, dedupe, append; keeps formatting; always valid JSON). 5 node:test cases.
+- [x] Backend `scripts/add-company.ts` with `npm run add-company`; README section.
+- [x] Live with real plugins:
+  - all 5 owner links → ok, with India jobs;
+  - Meesho (Lever) and Codingal (Dover) → ok;
+  - a Workable short link and a Naukri page → unsupported, with reasons.
+- [x] Backend script dry run against replayed live results: already-seeded companies skipped, new ones proposed, file untouched.
+- [ ] Deploy ever-jobs, so `npm run add-company` can reach `/api/sources/resolve`.
+- [ ] Optional: SuccessFactors CSB and Oracle links (unrecognisable hosts / site number).

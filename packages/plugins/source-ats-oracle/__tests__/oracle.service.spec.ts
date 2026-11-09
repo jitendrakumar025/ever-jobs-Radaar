@@ -161,9 +161,10 @@ describe('OracleService (Spec 013 / T03 + T04 — REST + finder-string)', () => 
       expect(first.location?.city).toBe('Austin, TX, United States');
       expect(first.datePosted).toBe('2025-12-19');
       expect(first.isRemote).toBe(false);
-      // ExternalUrlSeo path used when ExternalUrl is null.
+      // Spec 5027: `/careers/job/<seo>` redirects to the CandidateExperience
+      // 404 page live, so the CandidateExperience job path is used instead.
       expect(first.jobUrl).toBe(
-        'https://eeho.fa.us2.oraclecloud.com/careers/job/senior-software-engineer-austin',
+        'https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_45001/job/320918',
       );
 
       // Remote-detection sanity check on the cloud-architect row.
@@ -180,9 +181,8 @@ describe('OracleService (Spec 013 / T03 + T04 — REST + finder-string)', () => 
       // hostname's first segment, title-cased).
       const fallbackNameJob = result.jobs.find((j) => j.id === 'oracle-316777');
       expect(fallbackNameJob?.companyName).toBe('Eeho');
-      // No ExternalUrlSeo → falls back to the bare Id in the slug position.
       expect(fallbackNameJob?.jobUrl).toBe(
-        'https://eeho.fa.us2.oraclecloud.com/careers/job/316777',
+        'https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_45001/job/316777',
       );
     });
   });
@@ -222,6 +222,36 @@ describe('OracleService (Spec 013 / T03 + T04 — REST + finder-string)', () => 
     });
   });
 
+  describe('detail hydration (Spec 5027)', () => {
+    it('fills the description from recruitingCEJobRequisitionDetails and prefers LegalEmployer', async () => {
+      const page = buildSyntheticPage(1, 1);
+      (page as any).items[0].requisitionList[0].EmployerName = null;
+      (page as any).items[0].requisitionList[0].LegalEmployer = 'Oracle America, Inc.';
+      mockGet.mockImplementation(async (url: string) => url.includes('recruitingCEJobRequisitionDetails')
+        ? { data: { items: [{ ExternalDescriptionStr: '<p>Build the cloud.</p>', ExternalQualificationsStr: '<ul><li>Java</li></ul>' }] } }
+        : { data: page });
+
+      const result = await new OracleService().scrape({ siteType: [Site.ORACLE], companySlug: 'eeho-us2', resultsWanted: 1 } as ScraperInputDto);
+
+      const detailUrl = String(mockGet.mock.calls[1][0]);
+      expect(detailUrl).toContain('/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById;Id=%221%22,siteNumber=CX_45001');
+      expect(result.jobs[0].description).toContain('Build the cloud.');
+      expect(result.jobs[0].description).toContain('Java');
+      expect(result.jobs[0].companyName).toBe('Oracle America, Inc.');
+    });
+
+    it('keeps the job (no description) when the detail call fails', async () => {
+      const page = buildSyntheticPage(1, 1);
+      mockGet.mockImplementation(async (url: string) => {
+        if (url.includes('recruitingCEJobRequisitionDetails')) throw new Error('503');
+        return { data: page };
+      });
+      const result = await new OracleService().scrape({ siteType: [Site.ORACLE], companySlug: 'eeho-us2', resultsWanted: 1 } as ScraperInputDto);
+      expect(result.jobs).toHaveLength(1);
+      expect(result.jobs[0].description).toBeNull();
+    });
+  });
+
   describe('resultsWanted cap mid-page', () => {
     it('honours resultsWanted=5 against the 200-job synthetic corpus and short-circuits before page 2', async () => {
       // Two full pages of 100 jobs each = 200-row corpus.
@@ -240,8 +270,11 @@ describe('OracleService (Spec 013 / T03 + T04 — REST + finder-string)', () => 
 
       const result = await service.scrape(input);
       expect(result.jobs).toHaveLength(5);
-      // Cap fires before the second pagination request would.
-      expect(mockGet).toHaveBeenCalledTimes(1);
+      // Cap fires before the second pagination request would: one list call,
+      // then one detail call per kept job (Spec 5027).
+      const listCalls = mockGet.mock.calls.filter((c) => !String(c[0]).includes('recruitingCEJobRequisitionDetails'));
+      expect(listCalls).toHaveLength(1);
+      expect(mockGet).toHaveBeenCalledTimes(1 + 5);
       expect(result.jobs[0].id).toBe('oracle-1');
       expect(result.jobs[4].id).toBe('oracle-5');
     });

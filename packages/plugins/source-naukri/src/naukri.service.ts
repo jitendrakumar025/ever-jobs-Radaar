@@ -10,6 +10,7 @@ import {
   CompensationDto,
   Country,
   DescriptionFormat,
+  JobType,
   Site,
   getJobTypeFromString,
 } from "@ever-jobs/models";
@@ -23,6 +24,18 @@ import {
 } from "@ever-jobs/common";
 import { NAUKRI_HEADERS } from "./naukri.constants";
 import { generateNkparam } from "./naukri.crypto";
+
+const INTERN_RE = /\bintern(ship)?s?\b/i;
+
+/**
+ * Naukri has no job-type filter on its search API; an internship request with
+ * no search term searches the "internship" keyword (Spec 5033).
+ */
+export function naukriSearchTerm(input: Pick<ScraperInputDto, "searchTerm" | "jobType">): string {
+  const term = input.searchTerm?.trim() ?? "";
+  if (!term && input.jobType === JobType.INTERNSHIP) return "internship";
+  return term;
+}
 
 @SourcePlugin({
   site: Site.NAUKRI,
@@ -86,7 +99,7 @@ export class NaukriService implements IScraper, OnModuleDestroy {
       client.setHeaders({ Nkparam: generateNkparam() });
 
       try {
-        const searchTerm = input.searchTerm ?? "";
+        const searchTerm = naukriSearchTerm(input);
         const params: Record<string, any> = {
           noOfResults: this.jobsPerPage,
           urlType: "search_by_keyword",
@@ -180,7 +193,7 @@ export class NaukriService implements IScraper, OnModuleDestroy {
     const seenIds = new Set<string>();
     const proxies = input.proxies?.length ? input.proxies : [undefined];
     const timeoutMs = (input.requestTimeout ?? 30) * 1000;
-    const searchTerm = input.searchTerm ?? "";
+    const searchTerm = naukriSearchTerm(input);
     const seoKey = `${searchTerm.toLowerCase().replace(/\s+/g, "-")}-jobs` || "jobs";
     let page = Math.floor((input.offset ?? 0) / this.jobsPerPage) + 1;
     let browserPage;
@@ -337,6 +350,11 @@ export class NaukriService implements IScraper, OnModuleDestroy {
     const title = job.title ?? "N/A";
     const company = job.companyName ?? "N/A";
 
+    // Spec 5033: the "internship" keyword also matches jobs that only mention
+    // internships in the description, so keep intern-titled or -tagged roles.
+    const internship = input.jobType === JobType.INTERNSHIP;
+    if (internship && !INTERN_RE.test(`${title} ${job.tagsAndSkills ?? ""}`)) return null;
+
     // Location
     const location = this.getLocation(job.placeholders ?? []);
 
@@ -399,6 +417,7 @@ export class NaukriService implements IScraper, OnModuleDestroy {
       companyReviewsCount: job.ambitionBoxData?.ReviewsCount ?? null,
       vacancyCount: job.vacancy ?? null,
       workFromHomeType,
+      ...(internship ? { jobType: [JobType.INTERNSHIP] } : {}),
       site: Site.NAUKRI,
     });
   }

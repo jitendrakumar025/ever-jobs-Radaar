@@ -9,6 +9,7 @@ import {
   SalarySource,
   CompensationDto,
   CompensationInterval,
+  JobType,
 } from '@ever-jobs/models';
 
 // ---------------------------------------------------------------------------
@@ -481,6 +482,38 @@ describe('JobsService', () => {
       );
 
       expect(job.salarySource).toBeUndefined();
+    });
+  });
+
+  describe('postProcessJobType (Spec 5026)', () => {
+    let service: JobsService;
+
+    beforeEach(() => {
+      service = createService([]);
+    });
+
+    it('maps a raw employmentType label when the plugin left jobType empty', () => {
+      const job = new JobPostDto({ id: '1', title: 'SWE', jobUrl: 'https://example.com', employmentType: 'Full Time' });
+      (service as any).postProcessJobType(job);
+      expect(job.jobType).toEqual([JobType.FULL_TIME]);
+    });
+
+    it('infers internships from the title', () => {
+      const job = new JobPostDto({ id: '1', title: 'Marketing Intern', jobUrl: 'https://example.com' });
+      (service as any).postProcessJobType(job);
+      expect(job.jobType).toEqual([JobType.INTERNSHIP]);
+    });
+
+    it('never overrides plugin-provided jobType', () => {
+      const job = new JobPostDto({ id: '1', title: 'Marketing Intern', jobUrl: 'https://example.com', jobType: [JobType.CONTRACT] });
+      (service as any).postProcessJobType(job);
+      expect(job.jobType).toEqual([JobType.CONTRACT]);
+    });
+
+    it('leaves jobType unset when there is no evidence', () => {
+      const job = new JobPostDto({ id: '1', title: 'Product Designer', jobUrl: 'https://example.com' });
+      (service as any).postProcessJobType(job);
+      expect(job.jobType).toBeUndefined();
     });
   });
 });

@@ -421,6 +421,7 @@ import { IcrunchdataModule } from './source-icrunchdata';
 import { IndeedModule } from './source-indeed';
 import { InfoJobsModule } from './source-infojobs';
 import { InstahyreModule } from './source-instahyre';
+import { DoverJobsModule } from './source-doverjobs';
 import { InternshalaModule } from './source-internshala';
 import { IosdevjobsModule } from './source-iosdevjobs';
 import { JobDataApiModule } from './source-jobdataapi';
@@ -2233,6 +2234,7 @@ export const ALL_SOURCE_MODULES = [
   IndeedModule,
   InfoJobsModule,
   InstahyreModule,
+  DoverJobsModule,
   InternshalaModule,
   IosdevjobsModule,
   JobDataApiModule,

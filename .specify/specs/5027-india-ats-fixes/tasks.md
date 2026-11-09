@@ -1,0 +1,16 @@
+# Tasks
+- [x] SmartRecruiters: detail hydration, human `postingUrl`, `country=` filter. 4 unit tests; live Bosch India.
+- [x] SuccessFactors: Career Site Builder path (search + job page + microdata). 7 unit tests; live Cargill India.
+- [x] Keka: embedjobs + careerportalinfo flow. 4 unit tests; live Cars24 and Signzy.
+- [x] Zoho Recruit: per-tag input parsing, `.in` hosts, title company, "(Sample)" filter. 4 unit tests; live Kissflow.
+- [x] Taleo: portal/cookie REST protocol, column mapping, initialHistory description. 6 unit tests; live Hyatt and Schneider.
+- [x] Oracle: detail descriptions, CandidateExperience URL, company name. 12 unit tests (2 new, 2 updated); live Oracle.
+- [x] himalayas: country search endpoint. 3 unit tests.
+- [x] Backend: India-heavy seeds, `location` passthrough, source priority. 100/100 backend tests.
+- [x] India relevance analysis (ATS, boards, foreign companies hiring in India).
+- [x] Search-board trim approved and applied 2026-11-07 (11 boards removed, 64 → 53).
+- [ ] Owner: enable Tier A in prod.
+- [ ] Darwinbox / PeopleStrong: need an official feed (Cloudflare bot protection).
+- [ ] Verify greytHR / HROne / Zimyo / TurboHire / Zwayam / PyjamaHR / Freshteam with real tenants.
+- [ ] Backend-side India location filter for Tier A, so global boards (Okta, Databricks, …) can be seeded.
+- [ ] Glassdoor (stopped 2026-07-30) and Indeed (0 rows ever) diagnosis.
