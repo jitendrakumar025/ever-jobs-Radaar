@@ -3,6 +3,21 @@
 > Auto-maintained index of every document under `docs/` and `.specify/`.
 > Update this file whenever a doc is added, renamed, or removed.
 
+## More new jobs per day: keyword rotation, per-site proxies (Spec 5036)
+
+- [Specification](../.specify/specs/5036-scrape-volume/spec.md)
+- [Tasks](../.specify/specs/5036-scrape-volume/tasks.md)
+
+## Minimum experience from the job description (Spec 5035)
+
+- [Specification](../.specify/specs/5035-min-experience/spec.md)
+- [Tasks](../.specify/specs/5035-min-experience/tasks.md)
+
+## Idempotent async search submit (Spec 5034)
+
+- [Specification](../.specify/specs/5034-idempotent-async-submit/spec.md)
+- [Tasks](../.specify/specs/5034-idempotent-async-submit/tasks.md)
+
 ## Internship query every scrape cycle (Spec 5033)
 
 - [Specification](../.specify/specs/5033-internship-query/spec.md)

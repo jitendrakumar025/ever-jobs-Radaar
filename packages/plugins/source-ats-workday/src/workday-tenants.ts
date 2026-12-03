@@ -30,6 +30,13 @@ const verified = [
   'salesforce:12:External_Career_Site',
   // Owner-supplied 2026-11-07; 50/50 India jobs with descriptions via the country facet.
   'visa:5:visa_talent_portal',
+  // Spec 5037: tenants behind 10+ active India jobs in Ritwiz's JobPost apply links on 2026-11-19
+  // (mostly Indeed employer links), with company/wd/site taken from those links.
+  'genpact:108:External_Careers', 'abb:3:External_Career_Page', 'jll:1:jllcareers', 'hitachi:1:hitachi',
+  'dbs:3:DBS_Careers', 'dxctechnology:1:DXCJobs', 'cw:1:External', 'lplfinancial:1:India_Ext',
+  'morningstar:5:morningstar', 'onetp:1:Teleperformance', 'mufgub:3:MUFG-Careers', 'vertexinc:1:VertexInc',
+  'cnx:1:external_global', 'theapexgroup:3:apexgroupcareers', 'crowe:12:External_Careers', 'cba:3:commbank_careers',
+  'flextronics:1:Careers', 'jabil:5:Jabil_Careers',
 ];
 const scraped = ['intel:1:External', 'crowdstrike:5:crowdstrikecareers'];
 const tenantOnly = [
@@ -54,8 +61,40 @@ const tenantOnly = [
   'troweprice:5:TRowePrice', 'broadcom:1:External',
 ];
 
+/**
+ * Spec 5037: more tenants behind 3–9 active India jobs in Ritwiz's JobPost apply links on 2026-11-19
+ * (company/wd/site from those links). A tenant without India openings costs one probe a sweep.
+ */
+const fromJobPosts = [
+  'rockwellautomation:1:External_Rockwell_Automation', 'piramalpharma:102:PIRAMAL_EXTERNAL_CAREERS', 'gartner:5:EXT',
+  'unisys:5:External', 'fil:3:001', 'dentsuaegis:3:DAN_GLOBAL', 'ncratleos:1:ext_apacatleos', 'kone:3:Careers',
+  'zeissgroup:3:External', 'diageo:3:Diageo_Careers', 'ptc:1:PTC', 'ameriprise:5:Ameriprise',
+  'aristocrat:3:AristocratExternalCareersSite', 'xylem:5:xylem-careers', 'finastra:3:FINC', 'worldwide:1:External',
+  'abcfinancial:5:ABCFinancialServices', 'zebra:501:Zebra_careers', 'factset:108:FactSetCareers',
+  'quantiphi:1:Careers_at_Quantiphi', 'ncr:1:ext_apac', 'qualys:5:Careers', 'michelinhr:3:Michelin',
+  'bakertilly:5:BTCareers', 'genesys:1:Genesys', 'ensemblehp:5:EnsembleIndia', 'lbg:3:Lloyds_Technology_Centre',
+  'flsmidth:3:FLS_Global', 'rollsroyce:3:professional', 'barrywehmiller:1:BWCareers', 'alcon:5:careers_alcon',
+  'soti:3:Careers', 'firstam:1:faicareers', 'medline:5:Medline', 'amadeus:502:jobs', 'tvh:3:JobsatTVH',
+  'genmills:1:GMI_External_Careers', 'mksinst:1:MKSCareersEMEA', 'terex:1:terexcareers', 'jadeglobal:5:Jade_Careers',
+  'agilent:5:Agilent_Careers', 'evolent:1:External', 'hillenbrand:3:Global', 'harriscomputer:3:1',
+  'gsknch:3:GSKCareers', 'opella:103:OpellaCareers', 'kbr:5:KBR_Careers', 'jda:5:JDA_Careers',
+  'athenahealth:1:External', 'mrisoftware:501:External_CareerSite', 'novonesis:103:Novonesis_Careers',
+  'icon:3:broadbean_external', 'dow:1:ExternalCareers', 'clearwateranalytics:1:Clearwater_Analytics_Careers',
+  'smithnephew:5:External', 'advanceauto:5:AdvanceExternalCareers', 'shell:3:ShellCareers',
+  'ssctech:1:SSCTechnologies', 'flowserve:1:applied', 'candescent:501:Hiring', 'sailpoint:1:SailPoint',
+  'huron:1:huroncareers', 'fragomen:115:FragomenCareers', 'sunlife:3:Experienced-Jobs', 'arcticwolf:1:External',
+  'levistraussandco:5:External', 'borgwarner:5:BorgWarner_Careers', 'oshkoshcorporation:5:Oshkosh',
+  'tmicc:502:Magnum_External_Career_Site', 'healthcare:1:Search', 'condenast:115:CondeCareers',
+  'blackstone:1:Blackstone_Careers', 'equisoft:10:External', 'proofpoint:5:ProofpointCareers', 'dover:103:Dover',
+  'illumina:1:illumina-careers', 'simcorp:3:SimCorp_Jobs', 'postman:108:careers', 'firstadvantage:5:FirstAdvantage',
+  'mavenir:1:Mavenir_Careers', 'equiniti:3:Opportunities', 'servicetitan:1:ServiceTitan', 'tiaa:1:Search',
+  'manh:5:External', 'aspentech:5:aspentech', 'epicorsoftware:5:epicorjobs', 'ksb:3:KSB_ExternalCareerSite',
+  'ryan:1:RyanCareers', 'convergint:501:Gbl', 'trimble:1:TrimbleCareers', 'edwards:5:EdwardsCareers',
+];
+
 export const WORKDAY_TENANTS: ReadonlyArray<WorkdayTenant> = [
   ...verified.map((slug) => ({ slug, status: 'verified' as const })),
   ...scraped.map((slug) => ({ slug, status: 'scraped' as const })),
   ...tenantOnly.map((slug) => ({ slug, status: 'tenant-only' as const })),
+  ...fromJobPosts.map((slug) => ({ slug, status: 'verified' as const })),
 ];

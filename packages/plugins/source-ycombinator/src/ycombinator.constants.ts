@@ -26,6 +26,26 @@ export function ycDefaultListUrl(): string {
   return `${YC_BASE_URL}/jobs`;
 }
 
+/**
+ * Spec 5037: YC's own jobs board, which has location pages listing Work at a Startup jobs
+ * (https://www.ycombinator.com/jobs/location/india) plus role pages it links to
+ * (/jobs/role/software-engineer/india). Same job ids as Work at a Startup.
+ */
+export const YC_JOBS_SITE_URL = 'https://www.ycombinator.com';
+
+export function ycLocationListUrl(locationSlug: string): string {
+  return `${YC_JOBS_SITE_URL}/jobs/location/${encodeURIComponent(locationSlug)}`;
+}
+
+/** "India" → "india", "San Francisco" → "san-francisco"; null when empty. */
+export function ycLocationSlug(location: string | null | undefined): string | null {
+  const slug = (location ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || null;
+}
+
+/** Role pages read per location scrape, at most (the India page links 8). */
+export const YC_MAX_ROLE_PAGES = 10;
+
 export function ycJobDetailUrl(id: number | string): string {
   return `${YC_BASE_URL}/jobs/${id}`;
 }

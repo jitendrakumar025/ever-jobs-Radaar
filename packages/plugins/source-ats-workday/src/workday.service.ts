@@ -37,9 +37,11 @@ import {
   workdayDetailApiFromJobUrl,
   findCountryFacet,
   findInternFacet,
-  allocateWorkdayQuotas,
+  planWorkdaySweep,
   workdayCountryName,
   WorkdayFacet,
+  WorkdayTenantPlan,
+  WORKDAY_SWEEP_CYCLE_MS,
   WORKDAY_SWEEP_PROBE_CONCURRENCY,
   WORKDAY_SWEEP_SCRAPE_CONCURRENCY,
 } from './workday.constants';
@@ -149,7 +151,13 @@ export class WorkdayService implements IScraper {
     const url = buildWorkdayUrl(company, wdNumber, site);
     const none = { outcome: 'none' as const, appliedFacets: {}, count: 0 };
     try {
-      const res = await client.post(url, { appliedFacets: {}, limit: 1, offset: 0, searchText: '' }, { validateStatus: () => true });
+      const ask = () => client.post(url, { appliedFacets: {}, limit: 1, offset: 0, searchText: '' }, { validateStatus: () => true });
+      let res = await ask();
+      // Spec 5037: Workday rate-limits bursts (HTTP 429). Wait and ask once more rather than skip the tenant this cycle.
+      if (res.status === 429) {
+        await randomSleep(5000, 10000);
+        res = await ask();
+      }
       if (res.status === 404 || res.status === 422) return { outcome: 'not_found', appliedFacets: {}, count: 0 };
       if (res.status !== 200) return { outcome: 'error', appliedFacets: {}, count: 0 };
       if (isWorkdayUnavailablePage(res.data)) return { outcome: 'unavailable', appliedFacets: {}, count: 0 };
@@ -198,15 +206,19 @@ export class WorkdayService implements IScraper {
     this.logger.log(`Workday ${country}${internship ? ' internship' : ''} sweep: ${WORKDAY_TENANTS.length} tenants ${JSON.stringify(tally)}; ${ok.reduce((a, p) => a + p.count, 0)} openings`);
     if (tally.unavailable) this.logger.warn(`Workday ${country} sweep: ${tally.unavailable} tenants in maintenance, skipped this run`);
 
-    const quotas = allocateWorkdayQuotas(ok.map((p) => ({ slug: p.slug, count: p.count })), resultsWanted);
+    // Spec 5037: newest jobs plus a window over older ones that moves on every cycle, so
+    // successive sweeps reach different jobs instead of the same newest page.
+    const cycle = Math.floor(Date.now() / WORKDAY_SWEEP_CYCLE_MS);
+    const plans = planWorkdaySweep(ok.map((p) => ({ slug: p.slug, count: p.count })), resultsWanted, cycle);
     const jobs: JobPostDto[] = [];
-    const work = ok.filter((p) => quotas.has(p.slug));
+    const work = ok.filter((p) => plans.has(p.slug));
     let w = 0;
     await Promise.allSettled(Array.from({ length: WORKDAY_SWEEP_SCRAPE_CONCURRENCY }, async () => {
       while (w < work.length) {
         const p = work[w++];
+        const plan = plans.get(p.slug)!;
         try {
-          jobs.push(...(await this.scrapeTenant(client, p.slug, quotas.get(p.slug)!, p.appliedFacets, format)));
+          jobs.push(...(await this.scrapeTenant(client, p.slug, plan.fresh + plan.size, p.appliedFacets, format, plan)));
         } catch (err: any) {
           this.logger.warn(`Workday sweep: ${p.slug} failed: ${err?.message ?? err}`);
         }
@@ -215,64 +227,48 @@ export class WorkdayService implements IScraper {
     return jobs;
   }
 
-  /** List (optionally facet-filtered) + detail-enrich one tenant, up to `cap` jobs. */
+  /**
+   * List (optionally facet-filtered) + detail-enrich one tenant: up to `cap` jobs from the top of
+   * the list, or, with a sweep `plan` (Spec 5037), its newest jobs plus its rotating window.
+   */
   private async scrapeTenant(
     client: ReturnType<typeof createHttpClient>,
     companySlug: string,
     cap: number,
     appliedFacets: Record<string, string[]>,
     format?: DescriptionFormat,
+    plan?: WorkdayTenantPlan,
   ): Promise<JobPostDto[]> {
     const { company, wdNumber, site } = parseWorkdaySlug(companySlug);
     const apiUrl = buildWorkdayUrl(company, wdNumber, site);
-    const resultsWanted = cap;
     const listingsToEnrich: WorkdayJobListItem[] = [];
-    let offset = 0;
+    const seen = new Set<string>();
+
+    // [offset, count] ranges to list. A window that runs past the end wraps back to just after the newest jobs.
+    const ranges: Array<[number, number]> = [];
+    if (!plan) {
+      ranges.push([0, cap]);
+    } else {
+      ranges.push([0, plan.fresh]);
+      const first = Math.min(plan.size, Math.max(0, plan.end - plan.start));
+      ranges.push([plan.start, first]);
+      if (plan.size > first) ranges.push([plan.fresh, plan.size - first]);
+    }
 
     try {
-      this.logger.log(`Fetching Workday jobs for ${company} (wd${wdNumber}/${site})`);
-
-      while (listingsToEnrich.length < resultsWanted) {
-        const payload = {
-          appliedFacets,
-          limit: WORKDAY_PAGE_SIZE,
-          offset,
-          searchText: '',
-        };
-
-        const response = await client.post(apiUrl, payload);
-        // Workday answers HTTP 200 with an HTML "Workday is currently
-        // unavailable." page during its weekend maintenance windows (seen
-        // 2026-11-07 on wd1/wd5 while wd12 was up). Say so instead of
-        // silently reporting an empty board.
-        if (isWorkdayUnavailablePage(response.data)) {
-          this.logger.warn(`Workday ${company} (wd${wdNumber}) is unavailable (maintenance page); returning ${listingsToEnrich.length} jobs collected so far`);
-          break;
-        }
-        const data: WorkdaySearchResponse = response.data ?? {};
-        const listings = data.jobPostings ?? [];
-
-        if (listings.length === 0) break;
-
-        this.logger.log(
-          `Workday: fetched ${listings.length} jobs at offset ${offset} for ${company}` +
-          `${data.total ? ` (total: ${data.total})` : ''}`,
-        );
-
+      this.logger.log(`Fetching Workday jobs for ${company} (wd${wdNumber}/${site})` +
+        (plan ? `: newest ${plan.fresh}, ${plan.size} from offset ${plan.start} of ${plan.end}` : ''));
+      for (const [from, count] of ranges) {
+        if (count <= 0) continue;
+        const { listings, stop } = await this.listRange(client, apiUrl, appliedFacets, from, count, company, wdNumber);
         for (const listing of listings) {
-          if (listingsToEnrich.length >= resultsWanted) break;
+          const key = listing.externalPath ?? listing.title ?? '';
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
           listingsToEnrich.push(listing);
         }
-
-        offset += listings.length;
-
-        // If we got less than page size, no more results
-        if (listings.length < WORKDAY_PAGE_SIZE) break;
-
-        // Respect rate limiting
-        await randomSleep(1000, 2000);
+        if (stop) break;
       }
-
     } catch (err: any) {
       this.logger.error(`Workday scrape error for ${company}: ${err.message}`);
     }
@@ -285,6 +281,51 @@ export class WorkdayService implements IScraper {
       site,
       format,
     )).jobs;
+  }
+
+  /**
+   * Up to `count` listings from `from`, a page (at most WORKDAY_PAGE_SIZE) at a time with a pause
+   * between pages. `stop`: the tenant is in maintenance, so later ranges are not worth asking for.
+   */
+  private async listRange(
+    client: ReturnType<typeof createHttpClient>,
+    apiUrl: string,
+    appliedFacets: Record<string, string[]>,
+    from: number,
+    count: number,
+    company: string,
+    wdNumber: string,
+  ): Promise<{ listings: WorkdayJobListItem[]; stop: boolean }> {
+    const out: WorkdayJobListItem[] = [];
+    let offset = from;
+    while (out.length < count) {
+      const limit = Math.min(WORKDAY_PAGE_SIZE, count - out.length);
+      const response = await client.post(apiUrl, { appliedFacets, limit, offset, searchText: '' });
+      // Workday answers HTTP 200 with an HTML "Workday is currently
+      // unavailable." page during its weekend maintenance windows (seen
+      // 2026-11-07 on wd1/wd5 while wd12 was up). Say so instead of
+      // silently reporting an empty board.
+      if (isWorkdayUnavailablePage(response.data)) {
+        this.logger.warn(`Workday ${company} (wd${wdNumber}) is unavailable (maintenance page); returning the jobs collected so far`);
+        return { listings: out, stop: true };
+      }
+      const data: WorkdaySearchResponse = response.data ?? {};
+      const listings = data.jobPostings ?? [];
+      if (listings.length === 0) break;
+
+      this.logger.log(
+        `Workday: fetched ${listings.length} jobs at offset ${offset} for ${company}` +
+        `${data.total ? ` (total: ${data.total})` : ''}`,
+      );
+      out.push(...listings.slice(0, count - out.length));
+      offset += listings.length;
+
+      // A short page means the end of the list.
+      if (listings.length < limit) break;
+      // Respect rate limiting
+      await randomSleep(1000, 2000);
+    }
+    return { listings: out, stop: false };
   }
 
   private async buildResponse(

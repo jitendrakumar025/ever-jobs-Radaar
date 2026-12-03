@@ -1,4 +1,10 @@
-import { resolveAtsFromUrl } from '@ever-jobs/common';
+import {
+  boardSlugGuesses,
+  embeddedAtsJob,
+  EmbeddedAtsUrlResolver,
+  greenhouseApplyUrl,
+  resolveAtsFromUrl,
+} from '@ever-jobs/common';
 
 describe('resolveAtsFromUrl (Spec 5032)', () => {
   it.each<[string, string, string]>([
@@ -48,5 +54,62 @@ describe('resolveAtsFromUrl (Spec 5032)', () => {
   ])('%s is unsupported', (url, reason) => {
     const r = resolveAtsFromUrl(url) as { unsupported: string };
     expect(r.unsupported).toMatch(reason);
+  });
+});
+
+describe('embedded ATS links (Spec 5037)', () => {
+  it('builds the Greenhouse application page, which never redirects to the company site', () => {
+    expect(greenhouseApplyUrl('stripe', 8172510)).toBe('https://job-boards.greenhouse.io/embed/job_app?for=stripe&token=8172510');
+  });
+
+  it.each<[string, unknown]>([
+    ['https://stripe.com/jobs/search?gh_jid=8172510', { ats: 'greenhouse', jobId: '8172510', host: 'stripe.com' }],
+    ['https://www.okta.com/company/careers/opportunity/8093704?gh_jid=8093704', { ats: 'greenhouse', jobId: '8093704', host: 'okta.com' }],
+    ['https://acme.ai/careers?ashby_jid=C0406FE0-C8C0-44AA-AA3E-B879F2BF1049', { ats: 'ashby', jobId: 'c0406fe0-c8c0-44aa-aa3e-b879f2bf1049', host: 'acme.ai' }],
+    ['https://job-boards.greenhouse.io/gitlab/jobs/8638232002?gh_jid=8638232002', null],
+    ['https://jobs.lever.co/acme/123', null],
+    ['https://acme.com/careers?gh_jid=abc', null],
+    ['not a url', null],
+  ])('%s → %j', (url, expected) => {
+    expect(embeddedAtsJob(url)).toEqual(expected);
+  });
+
+  it.each<[string, string[]]>([
+    ['careers.airbnb.com', ['airbnb', 'airbnbcom']],
+    ['observe.ai', ['observe', 'observeai']],
+    ['jobs.tata-elxsi.co.in', ['tata-elxsi', 'tataelxsi', 'tata-elxsicoin']],
+    ['localhost', []],
+  ])('guesses board slugs for %s', (host, expected) => {
+    expect(boardSlugGuesses(host)).toEqual(expected);
+  });
+
+  it('accepts a Greenhouse board only when its API lists that job, and asks once per host', async () => {
+    const probe = jest.fn(async (url: string) =>
+      url === 'https://boards-api.greenhouse.io/v1/boards/observeai/jobs/111'
+        ? { status: 200, data: { id: 111 } }
+        : { status: 404, data: null });
+    const resolver = new EmbeddedAtsUrlResolver(probe);
+    await expect(resolver.resolve('https://www.observe.ai/position?gh_jid=111'))
+      .resolves.toBe('https://job-boards.greenhouse.io/embed/job_app?for=observeai&token=111');
+    await expect(resolver.resolve('https://www.observe.ai/position?gh_jid=222'))
+      .resolves.toBe('https://job-boards.greenhouse.io/embed/job_app?for=observeai&token=222');
+    expect(probe).toHaveBeenCalledTimes(2); // "observe" missed, "observeai" hit; the second job reuses it
+  });
+
+  it('leaves a link alone when no guess is confirmed or the ATS cannot be reached', async () => {
+    const miss = new EmbeddedAtsUrlResolver(async () => ({ status: 404, data: null }));
+    await expect(miss.resolve('https://acme.com/careers?gh_jid=123')).resolves.toBe('https://acme.com/careers?gh_jid=123');
+    const down = new EmbeddedAtsUrlResolver(async () => { throw new Error('ECONNRESET'); });
+    await expect(down.resolve('https://acme.com/careers?gh_jid=123')).resolves.toBe('https://acme.com/careers?gh_jid=123');
+    await expect(down.resolve('https://www.naukri.com/job-listings-123')).resolves.toBe('https://www.naukri.com/job-listings-123');
+  });
+
+  it('maps an Ashby embed to jobs.ashbyhq.com only for a job on that org board', async () => {
+    const id = 'c0406fe0-c8c0-44aa-aa3e-b879f2bf1049';
+    const resolver = new EmbeddedAtsUrlResolver(async (url: string) =>
+      url.endsWith('/job-board/sarvam') ? { status: 200, data: { jobs: [{ id }] } } : { status: 404, data: null });
+    await expect(resolver.resolve(`https://www.sarvam.ai/careers?ashby_jid=${id}`)).resolves.toBe(`https://jobs.ashbyhq.com/sarvam/${id}`);
+    const other = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    await expect(resolver.resolve(`https://www.sarvam.ai/careers?ashby_jid=${other}`)).resolves.toBe(`https://www.sarvam.ai/careers?ashby_jid=${other}`);
   });
 });

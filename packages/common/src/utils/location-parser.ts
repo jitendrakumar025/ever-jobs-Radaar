@@ -389,3 +389,48 @@ function isBareCityDuplicate(
       Boolean(candidate.state),
   );
 }
+
+/**
+ * India by name, or by a city or state that places a job there (whole words).
+ * Shared by ATS plugins that pre-filter a whole company board to India.
+ */
+export const INDIA_LOCATION_RE =
+  /\b(?:india|bengaluru|bangalore|mumbai|navi mumbai|thane|pune|hyderabad|secunderabad|new delhi|delhi|ncr|gurgaon|gurugram|noida|greater noida|faridabad|ghaziabad|chennai|kolkata|ahmedabad|gandhinagar|kochi|cochin|thiruvananthapuram|trivandrum|coimbatore|madurai|mysore|mysuru|mangalore|mangaluru|jaipur|chandigarh|mohali|indore|bhopal|nagpur|nashik|vadodara|surat|lucknow|bhubaneswar|visakhapatnam|vizag|vijayawada|goa|guwahati|karnataka|maharashtra|telangana|tamil nadu|kerala|gujarat|haryana|uttar pradesh|west bengal|andhra pradesh|odisha)\b/i;
+
+const REMOTE_ANYWHERE_RE = /\b(?:remote|anywhere|worldwide|global|work from home|wfh|apac|asia)\b/i;
+/** A remote job naming one of these is for somewhere else. */
+const OTHER_REGION_RE =
+  /\b(?:us|usa|u\.s|united states|canada|uk|u\.k|united kingdom|england|europe|emea|eu|germany|france|spain|netherlands|ireland|poland|portugal|brazil|mexico|latam|latin america|australia|new zealand|japan|singapore|philippines|americas|north america|amer|nyc)\b/i;
+/**
+ * "Remote - TX", "Remote - AZ; Remote - FL": an upper-case US state code. "IN" is left out, since
+ * it is also India's code.
+ */
+const US_STATE_CODE_RE = new RegExp(
+  `(?:^|[\\s,;(/–-])(?:${[...US_STATE_AND_TERRITORY_CODES].filter((c) => c !== 'IN').join('|')})(?=$|[\\s,;)/])`,
+);
+
+/**
+ * Whether a job may be in `requested` (a country, e.g. "India"). For ATS plugins
+ * that fetch a company's whole board: filtering before `resultsWanted` keeps
+ * the requested country's jobs from being cut off by jobs elsewhere. Generous
+ * on purpose (the caller filters again): a job with no location, or a remote
+ * one that names no other region, is kept. Only a job naming somewhere else
+ * is dropped. No `requested` keeps everything.
+ */
+export function mayBeInLocation(
+  location: Pick<LocationDto, 'city' | 'state' | 'country'> | null | undefined,
+  requested: string | null | undefined,
+  isRemote = false,
+): boolean {
+  const want = requested?.trim().toLowerCase();
+  if (!want) return true;
+  const country = typeof location?.country === 'string' ? location.country : '';
+  const text = [location?.city, location?.state, country].filter(Boolean).join(' ').trim();
+  if (!text) return true;
+  if (want === 'india' || want === 'in' || want === 'ind') {
+    if (INDIA_LOCATION_RE.test(text) || /^(?:in|ind|india)$/i.test(country.trim())) return true;
+  } else if (text.toLowerCase().includes(want)) {
+    return true;
+  }
+  return (isRemote || REMOTE_ANYWHERE_RE.test(text)) && !OTHER_REGION_RE.test(text) && !US_STATE_CODE_RE.test(text);
+}

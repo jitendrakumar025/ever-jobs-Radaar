@@ -13,9 +13,12 @@ import {
   HttpCode,
   NotFoundException,
   ConflictException,
+  BadRequestException,
+  Headers,
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import {
+  ApiHeader,
   ApiOperation,
   ApiQuery,
   ApiParam,
@@ -48,6 +51,9 @@ interface SearchResultBody extends AsyncSearchResult {
   raw_count: number;
   dedup_metrics: unknown;
 }
+
+/** Spec 5034: the key becomes a Mongo `_id` and a URL path segment, so keep it plain. */
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
 
 @ApiTags('Jobs')
 @Controller('api/jobs')
@@ -195,13 +201,23 @@ export class JobsController implements OnApplicationBootstrap {
       'blocking for the full scrape duration. Poll GET /api/jobs/search/submit/:jobId for the result.',
   })
   @ApiResponse({ status: 202, description: 'Job accepted; poll the returned jobId for the result' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Client-chosen id (8–128 of A–Z a–z 0–9 . _ : -). Becomes the jobId; repeating a key returns the same search instead of starting another (Spec 5034).',
+  })
   async submitSearch(
     @Body() input: ScraperInputDto,
     @Query('dedup') dedupRaw?: string,
     @Query('liveness') livenessRaw?: string,
     @Query('legitimacy') legitimacyRaw?: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<{ jobId: string }> {
-    const jobId = await this.asyncStore.create({ input, dedup: dedupRaw, liveness: livenessRaw, legitimacy: legitimacyRaw });
+    const key = idempotencyKey?.trim() || undefined;
+    if (key && !IDEMPOTENCY_KEY_RE.test(key)) {
+      throw new BadRequestException('Idempotency-Key must be 8–128 characters of A–Z a–z 0–9 . _ : -');
+    }
+    const jobId = await this.asyncStore.create({ input, dedup: dedupRaw, liveness: livenessRaw, legitimacy: legitimacyRaw }, key);
     this.logger.log('Async search accepted durably [' + jobId + ']');
 
     return { jobId };

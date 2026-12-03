@@ -1,4 +1,4 @@
-import { parseLocationList, parseLocationText } from '../src';
+import { mayBeInLocation, parseLocationList, parseLocationText } from '../src';
 
 describe('parseLocationText', () => {
   it('splits a plain US city and state label', () => {
@@ -155,5 +155,41 @@ describe('parseLocationList', () => {
     expect(parsed.location).toMatchObject({
       city: 'Toronto, ON; Atlanta / Savannah, GA',
     });
+  });
+});
+
+describe('mayBeInLocation (Spec 5037)', () => {
+  const at = (city: string | null, country: string | null = null) => ({ city, country });
+
+  it('keeps everything without a requested location', () => {
+    expect(mayBeInLocation(at('San Francisco, CA'), undefined)).toBe(true);
+    expect(mayBeInLocation(at('San Francisco, CA'), '  ')).toBe(true);
+  });
+
+  it.each<[string | null, string | null, boolean, boolean]>([
+    ['Bengaluru, Karnataka', null, false, true],
+    ['Gurugram', null, false, true],
+    ['Remote', 'IN', true, true],
+    ['San Francisco, CA; Bangalore', null, false, true],
+    [null, null, false, true],
+    ['Remote', null, true, true],
+    ['Remote - APAC', null, true, true],
+    ['Remote - US', null, true, false],
+    ['US Remote', null, true, false],
+    ['Remote - TX', null, true, false],
+    ['Remote - AZ; Remote - FL; Remote - GA', null, true, false],
+    ['Remote - NYC', null, true, false],
+    ['Remote - IN', null, true, true],
+    ['Remote - Bengaluru; Remote - Mexico', null, true, true],
+    ['San Francisco, CA', null, false, false],
+    ['London', 'United Kingdom', false, false],
+    ['Singapore', null, false, false],
+  ])('India: %s / %s (remote %s) → %s', (city, country, remote, expected) => {
+    expect(mayBeInLocation(at(city, country), 'India', remote)).toBe(expected);
+  });
+
+  it('matches other countries by name', () => {
+    expect(mayBeInLocation(at('Berlin', 'Germany'), 'Germany')).toBe(true);
+    expect(mayBeInLocation(at('Paris', 'France'), 'Germany')).toBe(false);
   });
 });

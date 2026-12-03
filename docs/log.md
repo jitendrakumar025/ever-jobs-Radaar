@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-11-10 — Interactive run #3 — More new jobs per day (Spec 5036)
+
+**Findings:**
+- The empty-keyword main query returns 2,100–2,400 jobs a cycle but only 7–103 new.
+- Production has no proxy. Naukri, LinkedIn, Internshala detail pages and Glassdoor block or rate-limit its Azure IP.
+- Google's scraper is broken: Google now needs JavaScript.
+- About 1,000 jobs a cycle from 15 RSS boards are dropped by dedup because they have no company name.
+
+**Ritwiz Backend:** keyword rotation. 60 keywords, 5 a cycle, on Indeed, Naukri and LinkedIn for the last 24 hours. Six such searches returned 1,726 jobs, 99% new.
+
+**ever-jobs:** `DEFAULT_PROXY_SITES`, so a paid proxy can carry only the boards that block.
+
+**First keyword cycle (14:30 UTC, both deployed, proxy on):** 5 keywords returned 1,308 jobs, 1,215 new; LinkedIn and Naukri 90–100 each. The cycle overran: one replica runs one search at a time, and each keyword search took ~15 min, ~13 of it on LinkedIn descriptions fetched one by one.
+
+**ever-jobs (follow-up):** with two or more proxies, LinkedIn fetches descriptions with up to 4 workers, each keeping the 3–7 s pacing. Without proxies it stays sequential. 5 new tests.
+
+**Dedup audit:** Himalayas fell from 1,000–3,000 new a day to 28 because Spec 5027 limited it to jobs open to India (~100 new a day). The Backend's new-vs-seen matching is sound; most of the 49k returned a day are boards re-listing the same jobs. ever-jobs dedup was merging different postings from one site that share a description template. It now keeps them apart; a local sample kept 1,370 of 1,461 instead of 1,298. 6 new tests.
+
+**Ritwiz Backend (follow-up):** `upsertJob` no longer folds one site's bracketed title variants ("Legal Expert (Litigation)" / "(Intellectual Property)") into one JobPost; 486 postings had been hidden this way. 4 new tests.
+
+**Scrape-cycle failures:** 5 of 12 executions in 24 h failed. 02:30–06:30 UTC: submit timeouts on cold start (none since the Spec 5034 deploy). 14:30 and 16:30: searches still queued at ever-jobs after the 50-minute wait, then a Cloud Run retry that waited 50 more minutes; nothing was lost, since the 15-minute checker collects them. A webhook would not shorten the queue and the Backend jobs have no HTTP endpoint, so instead the Backend now carries such searches over (the cycle succeeds and reports `carriedOver`) and retries transient poll errors within the wait. 4 new tests.
+
+## 2026-11-10 — Interactive run #2 — Minimum experience from the job description (Spec 5035)
+
+**Ritwiz Backend:** enrichment extracts `min_experience_years` (0 = freshers, null = not stated), stored at the top level of JobPost. Jobs enriched earlier get an experience-only backfill in its own daily batch, so summaries, embeddings and matches are not touched.
+
+**Rollout:** owner adds the Prisma field; after the deploy, 54,356 active jobs are flagged for the backfill.
+
+## 2026-11-10 — Interactive run #1 — Idempotent async search submit (Spec 5034)
+
+**Incident:** every scrape cycle since the 2026-11-09 deploy lost the first 10 company searches. ever-jobs cold-starts after scaling to zero; the ingress held those submits past the Backend's 30-second timeout, then delivered them. ever-jobs ran them, but the Backend never got the job ids. 92 uncollected results (292 MB) are stored.
+
+**ever-jobs:** optional `Idempotency-Key` on `POST /api/jobs/search/submit`; the key is the search id, and repeating it returns the same search.
+
+**Ritwiz Backend:** saves the key before submitting, retries transient failures under it, and resends unknown submissions that have a saved key.
+
+**Deploy order:** ever-jobs first, then the Backend.
+
 ## 2026-11-09 — Interactive run #1 — Internship query every scrape cycle (Spec 5033)
 
 **ever-jobs:** internship modes for the Dover board, himalayas, Naukri, startup.jobs and Workday (each tenant's intern facet under the country filter).

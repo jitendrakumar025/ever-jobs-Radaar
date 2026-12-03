@@ -13,10 +13,14 @@ jest.mock('@ever-jobs/common', () => {
 });
 
 import { WorkdayService } from '../src';
-import { allocateWorkdayQuotas, findCountryFacet, findInternFacet, workdayCountryName } from '../src/workday.constants';
+import { allocateWorkdayQuotas, findCountryFacet, findInternFacet, planWorkdaySweep, workdayCountryName, WORKDAY_MAX_LIST_OFFSET, WORKDAY_SWEEP_CYCLE_MS } from '../src/workday.constants';
 import { WORKDAY_TENANTS } from '../src/workday-tenants';
 
 const INDIA = 'c4f78be1a8f14da0ab49ce1162348a5e';
+
+/** List positions a CXS page answers with, honouring offset and limit (at most 20), for a list of `total` jobs. */
+const page = (total: number, body: { offset: number; limit: number }) =>
+  Array.from({ length: Math.max(0, Math.min(body.limit, 20, total - body.offset)) }, (_, i) => body.offset + i);
 
 /** Facet shape seen on salesforce/wd12 (custom country facet + nested locations), 2026-11-07. */
 const SALESFORCE_FACETS = [
@@ -85,11 +89,11 @@ describe('WorkdayService no-company India sweep (Spec 5029)', () => {
       const company = url.split('/wday/cxs/')[1].split('/')[0];
       if (company === 'accenture') {
         if (body.limit === 1) return { status: 200, data: { total: 2000, facets: [{ facetParameter: 'locationCountry', values: [{ descriptor: 'India', id: INDIA, count: 33622 }] }] } };
-        return { status: 200, data: { total: 33622, jobPostings: Array.from({ length: 20 }, (_, i) => posting(company, i)) } };
+        return { status: 200, data: { total: 33622, jobPostings: page(33622, body).map((i) => posting(company, i)) } };
       }
       if (company === 'salesforce') {
         if (body.limit === 1) return { status: 200, data: { total: 1559, facets: SALESFORCE_FACETS } };
-        return { status: 200, data: { total: 88, jobPostings: Array.from({ length: 20 }, (_, i) => posting(company, 100 + i)) } };
+        return { status: 200, data: { total: 88, jobPostings: page(88, body).map((i) => posting(company, 100 + i)) } };
       }
       if (company === 'intel') return { status: 404, data: { errorCode: 'S21' } };
       if (company === 'crowdstrike') return { status: 200, data: { total: 10, facets: [{ facetParameter: 'locationCountry', values: [{ descriptor: 'Germany', id: 'de', count: 10 }] }] } };
@@ -170,7 +174,7 @@ describe('Workday internship mode (Spec 5033)', () => {
       if (company === 'intel') {
         if (body.limit === 1 && !filtered) return { status: 200, data: { total: 865, facets: countryFacets(120) } };
         if (body.limit === 1) return { status: 200, data: { total: 120, facets: INTEL_FACETS.map((f) => f.facetParameter === 'locationMainGroup' ? f : { ...f, values: f.values.map((v: any) => ({ ...v, count: Math.min(v.count, 12) })) }) } };
-        return { status: 200, data: { total: 12, jobPostings: Array.from({ length: 12 }, (_, i) => posting(i)) } };
+        return { status: 200, data: { total: 12, jobPostings: page(12, body).map((i) => posting(i)) } };
       }
       if (company === 'salesforce') {
         if (body.limit === 1 && !filtered) return { status: 200, data: { total: 1550, facets: SALESFORCE_FACETS } };
@@ -205,3 +209,92 @@ describe('Workday internship mode (Spec 5033)', () => {
 function posting(n: number) {
   return { title: `Intern ${n}`, externalPath: `/job/India-Bangalore/Intern-${n}_JR${n}`, locationsText: 'India - Bangalore', postedOn: 'Posted Today' };
 }
+
+describe('Workday sweep rotation (Spec 5037)', () => {
+  const total = (plans: Map<string, { fresh: number; size: number }>) => [...plans.values()].reduce((a, p) => a + p.fresh + p.size, 0);
+
+  it('gives every tenant its newest jobs, then windows sized for a pass every 12 cycles, within the budget', () => {
+    const plans = planWorkdaySweep([
+      { slug: 'big', count: 1203 }, { slug: 'mid', count: 123 }, { slug: 'tiny', count: 2 }, { slug: 'none', count: 0 },
+    ], 200, 0);
+    expect(plans.has('none')).toBe(false);
+    expect(plans.get('tiny')).toEqual({ fresh: 2, start: 2, size: 0, end: 2 });
+    expect(plans.get('mid')!.fresh).toBe(3);
+    expect(plans.get('big')!.fresh).toBe(3);
+    // Wanted per cycle: mid ceil(120/12) = 10, big ceil(1200/12) = 100; the leftover goes to the rest of their older jobs.
+    expect(plans.get('mid')!.size).toBeGreaterThanOrEqual(10);
+    expect(plans.get('big')!.size).toBeGreaterThanOrEqual(100);
+    expect(total(plans)).toBe(200);
+  });
+
+  it('moves each window on every cycle, so successive sweeps read every older job', () => {
+    const read = new Set<number>();
+    for (let cycle = 500; cycle < 520; cycle++) {
+      const p = planWorkdaySweep([{ slug: 'acme', count: 103 }], 13, cycle).get('acme')!;
+      expect(p.fresh).toBe(3);
+      expect(p.size).toBe(10);
+      for (let i = 0; i < p.size; i++) read.add(p.fresh + ((p.start - p.fresh + i) % (p.end - p.fresh)));
+    }
+    // 100 older jobs, 10 per cycle: 10 cycles read them all (20 cycles here).
+    expect(read.size).toBe(100);
+    expect(Math.min(...read)).toBe(3);
+    expect(Math.max(...read)).toBe(102);
+  });
+
+  it('a budget below the tenant count falls back to sharing the newest jobs fairly', () => {
+    const plans = planWorkdaySweep([{ slug: 'a', count: 50 }, { slug: 'b', count: 50 }, { slug: 'c', count: 50 }], 4, 7);
+    expect(total(plans)).toBe(4);
+    expect([...plans.values()].every((p) => p.size === 0)).toBe(true);
+  });
+
+  it('never reads past the deepest list position CXS is relied on for', () => {
+    const p = planWorkdaySweep([{ slug: 'accenture', count: 33622 }], 600, 123456).get('accenture')!;
+    expect(p.end).toBe(WORKDAY_MAX_LIST_OFFSET);
+    expect(p.start).toBeLessThan(WORKDAY_MAX_LIST_OFFSET);
+  });
+
+  it('two sweeps a cycle apart list different parts of a big tenant, plus its newest jobs each time', async () => {
+    const posting = (n: number) => ({ title: `Role ${n}`, externalPath: `/job/India-Pune/Role-${n}_JR${n}`, locationsText: 'India - Pune', postedOn: 'Posted Today' });
+    mockPost.mockImplementation(async (url: string, body: any) => {
+      const company = url.split('/wday/cxs/')[1].split('/')[0];
+      if (company !== 'genpact') return { status: 404, data: {} };
+      if (body.limit === 1) return { status: 200, data: { total: 900, facets: [{ facetParameter: 'locationCountry', values: [{ descriptor: 'India', id: INDIA, count: 900 }] }] } };
+      return { status: 200, data: { total: 900, jobPostings: page(900, body).map(posting) } };
+    });
+    mockGet.mockResolvedValue({ data: { jobPostingInfo: { jobDescription: '<p>d</p>', location: 'India - Pune' } } });
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const sweep = async (cycle: number) => {
+        now.mockReturnValue(cycle * WORKDAY_SWEEP_CYCLE_MS + 60_000);
+        const res = await new WorkdayService().scrape(new ScraperInputDto({ location: 'India', resultsWanted: 40 }));
+        return res.jobs.map((j: any) => j.title as string);
+      };
+      const first = await sweep(1000);
+      const second = await sweep(1001);
+      expect(first).toHaveLength(40);
+      expect(second).toHaveLength(40);
+      // Newest three every time.
+      expect(first.slice(0, 3)).toEqual(['Role 0', 'Role 1', 'Role 2']);
+      expect(second.slice(0, 3)).toEqual(['Role 0', 'Role 1', 'Role 2']);
+      // The older-jobs windows don't overlap.
+      const older = (t: string[]) => new Set(t.slice(3));
+      expect([...older(first)].filter((t) => older(second).has(t))).toEqual([]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('asks a rate-limited tenant once more instead of skipping it', async () => {
+    let probes = 0;
+    mockPost.mockImplementation(async (url: string, body: any) => {
+      const company = url.split('/wday/cxs/')[1].split('/')[0];
+      if (company !== 'salesforce') return { status: 404, data: {} };
+      if (body.limit === 1) return ++probes === 1 ? { status: 429, data: {} } : { status: 200, data: { facets: SALESFORCE_FACETS } };
+      return { status: 200, data: { jobPostings: page(2, body).map((i) => ({ title: `Role ${i}`, externalPath: `/job/x/Role-${i}_JR${i}` })) } };
+    });
+    mockGet.mockResolvedValue({ data: { jobPostingInfo: { jobDescription: '<p>d</p>' } } });
+    const res = await new WorkdayService().scrape(new ScraperInputDto({ location: 'India', resultsWanted: 10 }));
+    expect(probes).toBe(2);
+    expect(res.jobs).toHaveLength(2);
+  });
+});

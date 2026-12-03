@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import {
   CanonicalJob,
@@ -81,7 +82,10 @@ export class DedupHybridService implements IDedupEngine {
     }
 
     // Pass 2 — run strategies; union all partitions in a single Union-Find.
+    // Unions go through the same-site guard: two postings from one site
+    // merge only when their full titles match (see SameSiteTitleGuard).
     const uf = new UnionFind(prepared.length);
+    const guard = new SameSiteTitleGuard(uf, prepared);
     const indexToPos = new Map<number, number>();
     for (let pos = 0; pos < prepared.length; pos++) {
       indexToPos.set(prepared[pos].index, pos);
@@ -90,11 +94,13 @@ export class DedupHybridService implements IDedupEngine {
       const partition: ClusterPartition = strategy.cluster(prepared);
       for (const cluster of partition.clusters) {
         if (cluster.length < 2) continue;
-        const headPos = indexToPos.get(cluster[0]);
-        if (headPos === undefined) continue;
-        for (let k = 1; k < cluster.length; k++) {
-          const nextPos = indexToPos.get(cluster[k]);
-          if (nextPos !== undefined) uf.union(headPos, nextPos);
+        // A member joins the first group it is compatible with, else it
+        // starts its own group within this cluster.
+        const anchors: number[] = [];
+        for (const index of cluster) {
+          const pos = indexToPos.get(index);
+          if (pos === undefined) continue;
+          if (!anchors.some((anchor) => guard.tryUnion(anchor, pos))) anchors.push(pos);
         }
       }
     }
@@ -104,10 +110,13 @@ export class DedupHybridService implements IDedupEngine {
     const mergedAt = new Date().toISOString();
     const canonical: CanonicalJob[] = [];
     const assignments: (string | null)[] = new Array(inputCount).fill(null);
+    const usedIds = new Set<string>();
 
     for (const cluster of clusters) {
       const observations: SourceObservation[] = [];
       const head = prepared[cluster[0]];
+      const canonId = distinctCanonicalId(head, usedIds);
+      usedIds.add(canonId);
       const fields: Record<string, FieldWithProvenance<unknown>> = {};
 
       for (const pos of cluster) {
@@ -135,7 +144,7 @@ export class DedupHybridService implements IDedupEngine {
       }
 
       const record: CanonicalJob = {
-        canonicalJobId: head.canonicalJobId,
+        canonicalJobId: canonId,
         title: titleVal,
         company: companyVal,
         location: locationVal,
@@ -148,7 +157,7 @@ export class DedupHybridService implements IDedupEngine {
       canonical.push(record);
 
       for (const pos of cluster) {
-        assignments[prepared[pos].index] = head.canonicalJobId;
+        assignments[prepared[pos].index] = canonId;
       }
     }
 
@@ -172,6 +181,78 @@ export class DedupHybridService implements IDedupEngine {
       metrics,
     };
   }
+}
+
+/**
+ * Title as a site lists it: lower-case letters and digits only, bracketed
+ * qualifiers kept. "AI Trainer (Life Sciences)" and "AI Trainer (Physical
+ * Sciences)" differ here, though the canonical key strips the brackets.
+ */
+export function sameSiteTitleKey(title: string | null | undefined): string {
+  return (title ?? '')
+    .toLowerCase()
+    .replace(/&amp;/g, '&')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+/**
+ * Union-Find wrapper that keeps one rule: a cluster never holds two postings
+ * from the same site with different titles. A site lists a repost under the
+ * same title; different titles there are different jobs, however alike the
+ * descriptions (a company's template) or canonical keys (bracketed
+ * specialities). Cross-site merges are unaffected. A production sample
+ * (2026-11-10) lost ~85 of 1,461 distinct jobs this way, e.g. one company's
+ * four "AI Trainer (…)" roles and a support role in Turkish and in Czech.
+ */
+class SameSiteTitleGuard {
+  /** Root position → site → the one title key that site has in the group. */
+  private readonly titles = new Map<number, Map<string, string>>();
+
+  constructor(
+    private readonly uf: UnionFind,
+    prepared: ReadonlyArray<PreparedJob>,
+  ) {
+    prepared.forEach((job, pos) => {
+      const site = job.raw.site ? String(job.raw.site) : '';
+      this.titles.set(pos, site ? new Map([[site, sameSiteTitleKey(job.raw.title)]]) : new Map());
+    });
+  }
+
+  /** Merges the groups of `a` and `b` unless that breaks the rule. Returns whether they now share a group. */
+  tryUnion(a: number, b: number): boolean {
+    const ra = this.uf.find(a);
+    const rb = this.uf.find(b);
+    if (ra === rb) return true;
+    const ta = this.titles.get(ra)!;
+    const tb = this.titles.get(rb)!;
+    const [small, large] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
+    for (const [site, title] of small) {
+      const other = large.get(site);
+      if (other !== undefined && other !== title) return false;
+    }
+    this.uf.union(ra, rb);
+    const root = this.uf.find(ra);
+    for (const [site, title] of small) large.set(site, title);
+    this.titles.delete(ra);
+    this.titles.delete(rb);
+    this.titles.set(root, large);
+    return true;
+  }
+}
+
+/**
+ * The head's canonical id, or a deterministic variant when an earlier
+ * cluster already holds it. Clusters the guard kept apart can share a
+ * canonical key ("AI Trainer (…)" strips to "ai trainer"), and callers
+ * collapse output by id, so each cluster needs its own.
+ */
+function distinctCanonicalId(head: PreparedJob, used: ReadonlySet<string>): string {
+  if (!used.has(head.canonicalJobId)) return head.canonicalJobId;
+  const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+  const byTitle = sha(`${head.canonicalKey}#${sameSiteTitleKey(head.raw.title)}`);
+  if (!used.has(byTitle)) return byTitle;
+  return sha(`${head.canonicalKey}#${head.raw.site ?? ''}:${head.raw.id ?? head.raw.jobUrl ?? head.index}`);
 }
 
 /**

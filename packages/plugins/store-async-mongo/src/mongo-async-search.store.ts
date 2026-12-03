@@ -54,10 +54,20 @@ export class MongoAsyncSearchStore implements IAsyncSearchStore, OnModuleInit, O
 
   async onModuleDestroy(): Promise<void> { await this.client?.close(); }
 
-  async create(request: AsyncSearchRequest): Promise<string> {
-    const id = randomUUID();
-    await this.manifests.insertOne({ _id: id, request, status: 'pending', createdAt: new Date(),
-      updatedAt: new Date(), leaseUntil: new Date(0), uploadIds: [] }, { ignoreUndefined: true });
+  /**
+   * Spec 5034: a client key becomes the search id. A client whose response
+   * was lost (e.g. held by the ingress during a cold start until the client
+   * timed out) retries with the same key and gets the original search back.
+   */
+  async create(request: AsyncSearchRequest, key?: string): Promise<string> {
+    const id = key ?? randomUUID();
+    try {
+      await this.manifests.insertOne({ _id: id, request, status: 'pending', createdAt: new Date(),
+        updatedAt: new Date(), leaseUntil: new Date(0), uploadIds: [] }, { ignoreUndefined: true });
+    } catch (error) {
+      if (key && (error as { code?: number })?.code === 11000) return id;
+      throw error;
+    }
     return id;
   }
 

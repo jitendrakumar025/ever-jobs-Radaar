@@ -443,6 +443,18 @@ describe('JobsController', () => {
       const { controller } = createController({});
       await expect(controller.getSearchResult('does-not-exist')).rejects.toThrow();
     });
+
+    // Spec 5034
+    it('passes a valid Idempotency-Key to the store and rejects a malformed one', async () => {
+      const { controller, asyncStore } = createController({});
+      const input = new ScraperInputDto({ searchTerm: 'node' });
+      await controller.submitSearch(input, undefined, undefined, undefined, 'ritwiz:abc-123');
+      expect(asyncStore.create).toHaveBeenLastCalledWith(expect.objectContaining({ input }), 'ritwiz:abc-123');
+      await controller.submitSearch(input);
+      expect(asyncStore.create).toHaveBeenLastCalledWith(expect.objectContaining({ input }), undefined);
+      await expect(controller.submitSearch(input, undefined, undefined, undefined, 'bad key/../x')).rejects.toThrow(/Idempotency-Key/);
+      await expect(controller.submitSearch(input, undefined, undefined, undefined, 'short')).rejects.toThrow(/Idempotency-Key/);
+    });
   });
 
   describe('POST /search/submit/:jobId/ack', () => {

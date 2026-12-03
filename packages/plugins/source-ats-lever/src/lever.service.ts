@@ -20,6 +20,7 @@ import {
   createHttpClient,
   htmlToPlainText,
   extractEmails,
+  mayBeInLocation,
   parseLocationList,
   regionNameFromCode,
   randomSleep,
@@ -98,7 +99,9 @@ export class LeverService implements IScraper {
 
         try {
           const post = this.processJob(job, companySlug);
-          if (post) {
+          // The postings API returns every job; with a location (e.g. "India"),
+          // filter before the cap so that country's jobs aren't cut off.
+          if (post && mayBeInLocation(post.location, input.location, post.isRemote ?? false)) {
             jobPosts.push(post);
           }
         } catch (err: any) {

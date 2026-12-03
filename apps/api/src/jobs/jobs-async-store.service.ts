@@ -26,8 +26,8 @@ export class JobsAsyncStoreService implements OnModuleDestroy {
     this.kick();
   }
 
-  async create(request: AsyncSearchRequest): Promise<string> {
-    const id = await this.store.create(request);
+  async create(request: AsyncSearchRequest, key?: string): Promise<string> {
+    const id = await this.store.create(request, key);
     this.kick();
     return id;
   }

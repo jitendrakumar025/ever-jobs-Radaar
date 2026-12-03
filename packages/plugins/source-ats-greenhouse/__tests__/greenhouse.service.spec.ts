@@ -193,4 +193,48 @@ describe('GreenhouseService — Spec 5009', () => {
     expect(job.compensation?.minAmount).toBe(170000);
     expect(job.compensation?.maxAmount).toBe(220000);
   });
+
+  it('links an embedded board job to its Greenhouse application page (Spec 5037)', async () => {
+    const job = await scrapeOne({
+      id: 8172510,
+      title: 'Abuse Investigator',
+      content: '<p>Role</p>',
+      absolute_url: 'https://stripe.com/jobs/search?gh_jid=8172510',
+      location: { name: 'Bengaluru, India' },
+    } as GreenhouseJob);
+
+    expect(job.jobUrl).toBe('https://stripe.com/jobs/search?gh_jid=8172510');
+    expect(job.jobUrlDirect).toBe('https://job-boards.greenhouse.io/embed/job_app?for=acme&token=8172510');
+  });
+
+  it('keeps a hosted board job link as it is (Spec 5037)', async () => {
+    const job = await scrapeOne({
+      id: 42,
+      title: 'Engineer',
+      content: '<p>Role</p>',
+      absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/42',
+      location: { name: 'Remote' },
+    } as GreenhouseJob);
+
+    expect(job.jobUrl).toBe('https://job-boards.greenhouse.io/acme/jobs/42');
+    expect(job.jobUrlDirect).toBeNull();
+  });
+
+  it('filters to the requested country before the resultsWanted cap (Spec 5037)', async () => {
+    const jobs = [
+      ...Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, title: `US ${i}`, content: '<p>x</p>', location: { name: 'San Francisco, CA' } })),
+      { id: 200, title: 'India 1', content: '<p>x</p>', location: { name: 'Bengaluru, Karnataka, India' } },
+      { id: 201, title: 'Remote 1', content: '<p>x</p>', location: { name: 'Remote' } },
+      { id: 202, title: 'India 2', content: '<p>x</p>', location: { name: 'Gurugram' } },
+    ];
+    mockGet.mockResolvedValueOnce({ data: { jobs } });
+    const response = await service.scrape(new ScraperInputDto({
+      siteType: [Site.GREENHOUSE], companySlug: SLUG, location: 'India', resultsWanted: 2,
+    }));
+    expect(response.jobs.map((j) => j.title)).toEqual(['India 1', 'Remote 1']);
+
+    mockGet.mockResolvedValueOnce({ data: { jobs } });
+    const all = await service.scrape(new ScraperInputDto({ siteType: [Site.GREENHOUSE], companySlug: SLUG, resultsWanted: 2 }));
+    expect(all.jobs.map((j) => j.title)).toEqual(['US 0', 'US 1']);
+  });
 });

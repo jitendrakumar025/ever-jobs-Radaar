@@ -25,7 +25,12 @@ export interface AsyncSearchClaim {
   request: AsyncSearchRequest;
 }
 export interface IAsyncSearchStore {
-  create(request: AsyncSearchRequest): Promise<string>;
+  /**
+   * Persist a search and return its id. With `key` (the client's
+   * Idempotency-Key) the key is the id, and creating the same key again
+   * returns it without a second search (Spec 5034).
+   */
+  create(request: AsyncSearchRequest, key?: string): Promise<string>;
   get(id: string): Promise<AsyncSearchRecord | undefined>;
   claim(): Promise<AsyncSearchClaim | null>;
   renew(claim: AsyncSearchClaim): Promise<boolean>;

@@ -82,3 +82,131 @@ export function resolveAtsFromUrl(raw: string): AtsUrlResolution {
   }
   return { unsupported: `no supported ATS recognised for host ${u.hostname}` };
 }
+
+/**
+ * Greenhouse's application page for one job on a board. Companies that embed
+ * their board on their own site (Stripe, Okta, Databricks…) publish
+ * `absolute_url`s on that site (`?gh_jid=`), and their hosted job page
+ * redirects there too; this page never redirects, so it lands on the form.
+ * A closed job redirects to `…&error=true`, which liveness reads as expired.
+ */
+export function greenhouseApplyUrl(board: string, jobId: string | number): string {
+  return `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(board)}&token=${encodeURIComponent(String(jobId))}`;
+}
+
+const hostIs = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
+
+export interface EmbeddedAtsJob {
+  ats: 'greenhouse' | 'ashby';
+  jobId: string;
+  /** The company site's host, lowercased, without `www.`. */
+  host: string;
+}
+
+/**
+ * A Greenhouse or Ashby job embedded on a company's own careers page
+ * (`acme.com/careers?gh_jid=123`, `acme.com/jobs?ashby_jid=<uuid>`).
+ * null for anything else, including links already on the ATS.
+ */
+export function embeddedAtsJob(raw: string | null | undefined): EmbeddedAtsJob | null {
+  let u: URL;
+  try {
+    u = new URL(String(raw ?? '').trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  const gh = u.searchParams.get('gh_jid');
+  if (gh && /^\d{3,20}$/.test(gh) && !hostIs(host, 'greenhouse.io')) return { ats: 'greenhouse', jobId: gh, host };
+  const ashby = u.searchParams.get('ashby_jid');
+  if (ashby && /^[0-9a-f-]{36}$/i.test(ashby) && !hostIs(host, 'ashbyhq.com')) return { ats: 'ashby', jobId: ashby.toLowerCase(), host };
+  return null;
+}
+
+const SITE_LABELS = new Set(['www', 'careers', 'career', 'jobs', 'job', 'boards', 'apply', 'join', 'work', 'talent', 'hiring', 'en', 'us', 'in']);
+
+/**
+ * Board/org slugs a careers host is likely to use, most likely first:
+ * "careers.airbnb.com" → ["airbnb", "airbnbcom"], "observe.ai" → ["observe", "observeai"].
+ * Only guesses: callers confirm one against the ATS before using it.
+ */
+export function boardSlugGuesses(host: string): string[] {
+  const labels = host.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
+  if (labels.length < 2) return [];
+  const ccSecondLevel = labels.length > 2 && labels[labels.length - 1].length === 2 &&
+    /^(co|com|org|net|ac|gov|edu)$/.test(labels[labels.length - 2]);
+  const suffix = labels.splice(ccSecondLevel ? -2 : -1);
+  const name = labels.filter((l) => !SITE_LABELS.has(l)).pop();
+  if (!name) return [];
+  const guesses = [name, name.replace(/-/g, ''), `${name}${suffix.join('')}`];
+  return [...new Set(guesses.filter((g) => /^[a-z0-9][a-z0-9-]{0,62}$/.test(g)))].slice(0, 3);
+}
+
+/** Minimal GET used to confirm a guess: resolves to the status and parsed body, never throws on 4xx. */
+export type AtsProbe = (url: string) => Promise<{ status: number; data: any }>;
+
+/**
+ * Turns embedded Greenhouse/Ashby links into the ATS's own job URL, where
+ * the board can be confirmed: a board-slug guess is accepted only when the
+ * ATS's public API lists that exact job under it. Remembers each host's
+ * board (or that none was found) for the resolver's lifetime, so a host
+ * costs at most three API reads. Anything else comes back unchanged.
+ */
+export class EmbeddedAtsUrlResolver {
+  private readonly boards = new Map<string, Promise<string | null>>();
+  private readonly ashbyJobs = new Map<string, Promise<Set<string> | null>>();
+
+  constructor(private readonly probe: AtsProbe) {}
+
+  async resolve(raw: string): Promise<string> {
+    const job = embeddedAtsJob(raw);
+    if (!job) return raw;
+    const key = `${job.ats}:${job.host}`;
+    let board = this.boards.get(key);
+    if (!board) {
+      board = this.findBoard(job);
+      this.boards.set(key, board);
+    }
+    const slug = await board;
+    if (!slug) return raw;
+    if (job.ats === 'greenhouse') return greenhouseApplyUrl(slug, job.jobId);
+    const ids = await this.ashbyBoard(slug);
+    return ids?.has(job.jobId) ? `https://jobs.ashbyhq.com/${encodeURIComponent(slug)}/${job.jobId}` : raw;
+  }
+
+  private async findBoard(job: EmbeddedAtsJob): Promise<string | null> {
+    for (const guess of boardSlugGuesses(job.host)) {
+      try {
+        if (job.ats === 'greenhouse') {
+          const res = await this.probe(`https://boards-api.greenhouse.io/v1/boards/${guess}/jobs/${job.jobId}`);
+          if (res.status === 200 && String(res.data?.id) === job.jobId) return guess;
+        } else if ((await this.ashbyBoard(guess))?.has(job.jobId)) {
+          return guess;
+        }
+      } catch {
+        // A failed read is a miss, never a board.
+      }
+    }
+    return null;
+  }
+
+  private ashbyBoard(org: string): Promise<Set<string> | null> {
+    let ids = this.ashbyJobs.get(org);
+    if (!ids) {
+      ids = this.fetchAshbyJobIds(org);
+      this.ashbyJobs.set(org, ids);
+    }
+    return ids;
+  }
+
+  private async fetchAshbyJobIds(org: string): Promise<Set<string> | null> {
+    try {
+      const res = await this.probe(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(org)}`);
+      if (res.status !== 200 || !Array.isArray(res.data?.jobs)) return null;
+      return new Set<string>(res.data.jobs.map((j: { id?: string }) => String(j.id ?? '').toLowerCase()));
+    } catch {
+      return null;
+    }
+  }
+}

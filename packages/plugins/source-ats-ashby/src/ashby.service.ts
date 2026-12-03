@@ -20,6 +20,7 @@ import {
   HttpClient,
   htmlToPlainText,
   extractEmails,
+  mayBeInLocation,
   parseLocationList,
   resolveCompensation,
   aggregateCompensation,
@@ -105,7 +106,9 @@ export class AshbyService implements IScraper {
 
         try {
           const post = this.processJob(job, companySlug, input.descriptionFormat);
-          if (post) {
+          // The board API returns every job; with a location (e.g. "India"),
+          // filter before the cap so that country's jobs aren't cut off.
+          if (post && mayBeInLocation(post.location, input.location, post.isRemote ?? false)) {
             jobPosts.push(post);
           }
         } catch (err: any) {

@@ -58,6 +58,28 @@ export interface YcListPageProps {
   jobs?: YcListJob[] | null;
 }
 
+/** One posting on a ycombinator.com location or role page (component `WaasJobListingsPage`). */
+export interface YcLocationPosting {
+  id?: number | null;
+  title?: string | null;
+  location?: string | null;
+  type?: string | null;
+  salaryRange?: string | null;
+  companyName?: string | null;
+  /** "/companies/{slug}" */
+  companyUrl?: string | null;
+  companyBatchName?: string | null;
+  companyOneLiner?: string | null;
+  companyLogoUrl?: string | null;
+}
+
+/** `props` of a ycombinator.com /jobs/location/{slug} or /jobs/role/{role}/{slug} page. */
+export interface YcLocationPageProps {
+  jobPostings?: YcLocationPosting[] | null;
+  /** [label, path] pairs, e.g. ["Software Engineer", "/jobs/role/software-engineer/india"]. */
+  sidebarLinks?: Array<[string, string]> | null;
+}
+
 /** `props` of the GET /jobs/{id} detail page. */
 export interface YcDetailPageProps {
   job?: YcDetailJob | null;

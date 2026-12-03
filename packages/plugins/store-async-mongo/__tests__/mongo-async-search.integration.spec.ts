@@ -174,4 +174,25 @@ describe('Durable async searches (isolated driver fixture)', () => {
     expect(persisted.request.legitimacy).toBe('true');
   });
 
+  // Spec 5034: the Ritwiz Backend lost 10 submits per cycle when the ingress
+  // held them through a cold start past its 30 s timeout, then delivered them.
+  it('an idempotency key is the id, and repeating it returns the original search', async () => {
+    const key = 'ritwiz:search-1:attempt-1';
+    expect(await store.create(request, key)).toBe(key);
+    expect(await store.create(request, key)).toBe(key);
+    expect(await manifests().countDocuments({})).toBe(1);
+    const claim = (await store.claim())!;
+    expect(claim.id).toBe(key);
+    await store.complete(claim, result);
+    // A late repeat after completion still points at the finished search.
+    expect(await store.create(request, key)).toBe(key);
+    expect((await store.get(key))!.status).toBe('done');
+  });
+
+  it('without a key every create is a new search', async () => {
+    const a = await store.create(request);
+    const b = await store.create(request);
+    expect(a).not.toBe(b);
+  });
+
 });

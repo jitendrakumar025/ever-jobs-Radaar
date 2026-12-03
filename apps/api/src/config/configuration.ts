@@ -39,6 +39,8 @@ export default () => {
     // Proxy
     proxy: {
       defaults: parseList(process.env.DEFAULT_PROXIES),
+      // Spec 5036: when set, only these site ids use the default pool.
+      sites: parseList(process.env.DEFAULT_PROXY_SITES),
       caCertPath: process.env.CA_CERT_PATH || null,
     },
 

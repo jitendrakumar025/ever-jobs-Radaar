@@ -20,6 +20,8 @@ import {
   htmlToPlainText,
   decodeHtmlEntities,
   extractEmails,
+  greenhouseApplyUrl,
+  mayBeInLocation,
   parseLocationList,
   resolveCompensation,
 } from '@ever-jobs/common';
@@ -103,7 +105,9 @@ export class GreenhouseService implements IScraper {
 
         try {
           const post = this.processJob(job, companySlug, input.descriptionFormat);
-          if (post) {
+          // The board API returns every job; with a location (e.g. "India"),
+          // filter before the cap so that country's jobs aren't cut off.
+          if (post && mayBeInLocation(post.location, input.location, post.isRemote ?? false)) {
             jobPosts.push(post);
           }
         } catch (err: any) {
@@ -151,11 +155,15 @@ export class GreenhouseService implements IScraper {
       text: this.salaryTextFromContent(job.content),
     });
 
+    const jobUrl = job.absolute_url ?? `https://boards.greenhouse.io/${companySlug}/jobs/${job.id}`;
     return new JobPostDto({
       id: `gh-${job.id}`,
       title,
       companyName: job.company_name ?? companySlug,
-      jobUrl: job.absolute_url ?? `https://boards.greenhouse.io/${companySlug}/jobs/${job.id}`,
+      jobUrl,
+      // A board embedded on the company's own site lists `?gh_jid=` links
+      // there; the application page on Greenhouse is the direct apply link.
+      jobUrlDirect: job.id == null || this.isOnGreenhouse(jobUrl) ? null : greenhouseApplyUrl(companySlug, job.id),
       location: parsedLocations.location,
       description,
       compensation,
@@ -185,6 +193,15 @@ export class GreenhouseService implements IScraper {
    * Greenhouse later returns real HTML, the same content passes through
    * unchanged.
    */
+  private isOnGreenhouse(url: string): boolean {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return host === 'greenhouse.io' || host.endsWith('.greenhouse.io');
+    } catch {
+      return false;
+    }
+  }
+
   private toDescription(
     content: string | null | undefined,
     format?: DescriptionFormat,

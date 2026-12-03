@@ -86,8 +86,11 @@ export function workdayDetailApiFromJobUrl(url: string | null | undefined): stri
   return `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}${path}`;
 }
 
-/** Tenants probed in parallel during a country sweep (one small request each). */
-export const WORKDAY_SWEEP_PROBE_CONCURRENCY = 8;
+/**
+ * Tenants probed in parallel during a country sweep (one small request each). 8 until Spec 5037,
+ * which doubled the registry; Workday answers bursts from one IP with HTTP 429.
+ */
+export const WORKDAY_SWEEP_PROBE_CONCURRENCY = 4;
 /** Tenants scraped in parallel during a country sweep (each also fetches details). */
 export const WORKDAY_SWEEP_SCRAPE_CONCURRENCY = 4;
 
@@ -226,6 +229,81 @@ export function allocateWorkdayQuotas(counts: Array<{ slug: string; count: numbe
     remaining -= q;
   });
   return out;
+}
+
+/** Spec 5037: newest jobs every tenant gets on every sweep, so new postings show up within a cycle. */
+export const WORKDAY_SWEEP_FRESH = 3;
+/** Spec 5037: sweeps per full pass over a tenant's older jobs when the budget allows (12 × 2 h = a day). */
+export const WORKDAY_SWEEP_CYCLES_PER_PASS = 12;
+/** Spec 5037: one sweep cycle; the rotation window moves on once per cycle. Matches Ritwiz's 2-hour scrape. */
+export const WORKDAY_SWEEP_CYCLE_MS = 2 * 60 * 60 * 1000;
+/**
+ * Spec 5037: deepest list position the rotation reads. CXS reports `total` as at most 2,000 on big
+ * tenants (accenture: 2,000 against 33,622 India openings, 2026-11-07), so pages past it are not
+ * relied on.
+ */
+export const WORKDAY_MAX_LIST_OFFSET = 2000;
+
+/** Which part of one tenant's (country-filtered) job list a sweep reads. */
+export interface WorkdayTenantPlan {
+  /** Newest jobs, from offset 0. */
+  fresh: number;
+  /** Older-jobs window: `size` jobs from `start`, wrapping back to `fresh` at the end of the list. */
+  start: number;
+  size: number;
+  /** List length the window wraps at: the tenant's count, capped at WORKDAY_MAX_LIST_OFFSET. */
+  end: number;
+}
+
+const sumOf = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+
+/**
+ * Spec 5037: split one sweep's budget into reads per tenant. Every tenant first gets its newest
+ * `fresh` jobs. The rest walks each tenant's older jobs in a window that moves on every `cycle`,
+ * sized so a full pass takes about `cyclesPerPass` sweeps when the budget allows; budget still left
+ * over is spread over the remaining older jobs. Successive sweeps therefore reach different jobs
+ * instead of reading the same newest page, which kept Ritwiz at 12–33% of a tenant's India
+ * openings (2026-11-19). Small budgets degrade to the old fair split.
+ */
+export function planWorkdaySweep(
+  counts: Array<{ slug: string; count: number }>,
+  budget: number,
+  cycle: number,
+  opts: { fresh?: number; cyclesPerPass?: number } = {},
+): Map<string, WorkdayTenantPlan> {
+  const freshN = Math.max(0, opts.fresh ?? WORKDAY_SWEEP_FRESH);
+  const perPass = Math.max(1, opts.cyclesPerPass ?? WORKDAY_SWEEP_CYCLES_PER_PASS);
+  const live = counts
+    .filter((c) => c.count > 0)
+    .map((c) => ({ slug: c.slug, end: Math.min(c.count, WORKDAY_MAX_LIST_OFFSET) }));
+
+  const fresh = allocateWorkdayQuotas(live.map((c) => ({ slug: c.slug, count: Math.min(c.end, freshN) })), budget);
+  let left = Math.max(0, budget - sumOf(fresh));
+  const rest = new Map(live.map((c) => [c.slug, c.end - (fresh.get(c.slug) ?? 0)]));
+
+  const windows = allocateWorkdayQuotas(
+    live.map((c) => ({ slug: c.slug, count: Math.ceil(rest.get(c.slug)! / perPass) })),
+    left,
+  );
+  left -= sumOf(windows);
+  if (left > 0) {
+    const extra = allocateWorkdayQuotas(
+      live.map((c) => ({ slug: c.slug, count: rest.get(c.slug)! - (windows.get(c.slug) ?? 0) })),
+      left,
+    );
+    for (const [slug, n] of extra) windows.set(slug, (windows.get(slug) ?? 0) + n);
+  }
+
+  const plans = new Map<string, WorkdayTenantPlan>();
+  for (const c of live) {
+    const f = fresh.get(c.slug) ?? 0;
+    const r = rest.get(c.slug)!;
+    const size = Math.min(windows.get(c.slug) ?? 0, r);
+    if (f + size === 0) continue;
+    const start = r > 0 && size > 0 ? f + ((cycle * size) % r) : f;
+    plans.set(c.slug, { fresh: f, start, size, end: c.end });
+  }
+  return plans;
 }
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

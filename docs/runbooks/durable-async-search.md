@@ -45,6 +45,9 @@ document. See the [official Node driver GridFS guide](https://www.mongodb.com/do
 
 - `POST /api/jobs/search/submit`: same input/query options and `{jobId}` response.
   A successful 202 means the request has been persisted, not that scraping finished.
+  An optional `Idempotency-Key` header (8–128 of `A–Z a–z 0–9 . _ : -`) becomes the
+  jobId. Repeating the key returns the same search, so a client whose response was
+  lost can retry safely (Spec 5034). A malformed key returns 400.
 - `GET /api/jobs/search/submit/:jobId`: pending, done with full result, or failed
   with an error. Unknown IDs return 404.
 - `POST /api/jobs/search/submit/:jobId/ack`: call only after durable consumer

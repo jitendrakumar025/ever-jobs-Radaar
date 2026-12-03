@@ -19,6 +19,8 @@ import {
   extractEmails,
   resolveCompensation,
   parseLocationList,
+  randomSleep,
+  INDIA_LOCATION_RE,
 } from '@ever-jobs/common';
 import {
   YC_HEADERS,
@@ -27,6 +29,10 @@ import {
   ycDefaultListUrl,
   ycJobDetailUrl,
   ycCompanyUrl,
+  ycLocationListUrl,
+  ycLocationSlug,
+  YC_JOBS_SITE_URL,
+  YC_MAX_ROLE_PAGES,
 } from './ycombinator.constants';
 import {
   YcListJob,
@@ -34,6 +40,8 @@ import {
   YcDetailPageProps,
   YcListPageProps,
   YcInertiaPage,
+  YcLocationPageProps,
+  YcLocationPosting,
 } from './ycombinator.types';
 
 type HttpClient = ReturnType<typeof createHttpClient>;
@@ -65,11 +73,16 @@ export class YCombinatorService implements IScraper {
     const resultsWanted = input.resultsWanted ?? 15;
     const client = createHttpClient(input);
 
+    // Spec 5037: without a keyword but with a location (e.g. "India"), read YC's location and role
+    // pages instead of the ~27-job worldwide sample; fall back to that sample when they have nothing.
+    const locationSlug = input.searchTerm ? null : ycLocationSlug(input.location);
     let listJobs: YcListJob[];
     try {
-      listJobs = input.searchTerm
-        ? await this.fetchSearchList(client, input.searchTerm)
-        : await this.fetchDefaultList(client);
+      if (input.searchTerm) listJobs = await this.fetchSearchList(client, input.searchTerm);
+      else {
+        listJobs = locationSlug ? await this.fetchLocationList(client, locationSlug) : [];
+        if (listJobs.length === 0) listJobs = await this.fetchDefaultList(client);
+      }
     } catch (err: any) {
       this.logger.error(`YCombinator list fetch error: ${err.message}`);
       return new JobResponseDto([]);
@@ -117,6 +130,57 @@ export class YCombinatorService implements IScraper {
     const page = this.extractInertiaPage<YcListPageProps>(this.toHtml(resp.data));
     const jobs = page?.props?.jobs ?? [];
     return jobs.filter((job): job is YcListJob => !!job?.id && !!job?.title);
+  }
+
+  /**
+   * Spec 5037: postings from https://www.ycombinator.com/jobs/location/{slug} and the role pages it
+   * links to (/jobs/role/{role}/{slug}), one page at a time with a short pause. For India, postings
+   * that name India come first, since these pages also carry "Remote (US)" roles.
+   */
+  private async fetchLocationList(client: HttpClient, slug: string): Promise<YcListJob[]> {
+    client.setHeaders(YC_HEADERS);
+    const read = async (url: string): Promise<YcLocationPageProps | null> => {
+      const resp = await client.get<string>(url, { responseType: 'text', validateStatus: () => true });
+      if (resp.status !== 200) {
+        this.logger.warn(`YCombinator: HTTP ${resp.status} for ${url}`);
+        return null;
+      }
+      return this.extractInertiaPage<YcLocationPageProps>(this.toHtml(resp.data))?.props ?? null;
+    };
+    const first = await read(ycLocationListUrl(slug));
+    if (!first) return [];
+    const postings: YcLocationPosting[] = [...(first.jobPostings ?? [])];
+    const rolePaths = (first.sidebarLinks ?? [])
+      .map((link) => (Array.isArray(link) ? link[1] : null))
+      .filter((path): path is string => typeof path === 'string' && path.startsWith('/jobs/role/') && path.endsWith(`/${slug}`))
+      .slice(0, YC_MAX_ROLE_PAGES);
+    for (const path of rolePaths) {
+      await randomSleep(1000, 2000);
+      postings.push(...((await read(`${YC_JOBS_SITE_URL}${path}`))?.jobPostings ?? []));
+    }
+
+    const seen = new Set<number>();
+    const jobs: YcListJob[] = [];
+    for (const p of postings) {
+      if (p?.id == null || !p.title || seen.has(p.id)) continue;
+      seen.add(p.id);
+      jobs.push({
+        id: p.id,
+        title: p.title,
+        jobType: p.type ?? null,
+        location: p.location ?? null,
+        salary: p.salaryRange || null,
+        companyName: p.companyName ?? null,
+        companySlug: p.companyUrl?.split('/companies/')[1]?.split(/[/?#]/)[0] ?? null,
+        companyBatch: p.companyBatchName ?? null,
+        companyOneLiner: p.companyOneLiner ?? null,
+        companyLogoUrl: p.companyLogoUrl ?? null,
+      });
+    }
+    this.logger.log(`YCombinator: ${jobs.length} jobs on ${1 + rolePaths.length} ${slug} pages`);
+    if (slug !== 'india') return jobs;
+    const inIndia = (job: YcListJob) => INDIA_LOCATION_RE.test(job.location ?? '') || /\bIN\b/.test(job.location ?? '');
+    return [...jobs.filter(inIndia), ...jobs.filter((job) => !inIndia(job))];
   }
 
   private async fetchDetail(client: HttpClient, job: YcListJob): Promise<YcDetailPageProps | null> {

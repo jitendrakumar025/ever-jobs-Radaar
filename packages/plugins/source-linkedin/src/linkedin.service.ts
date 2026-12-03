@@ -26,6 +26,15 @@ import {
 import { LINKEDIN_HEADERS } from './linkedin.constants';
 import { jobTypeCode, parseJobType, parseJobLevel, parseCompanyIndustry, isJobRemote } from './linkedin.utils';
 
+/** Upper bound on parallel description fetches, however many proxies there are. */
+export const MAX_DESCRIPTION_CONCURRENCY = 4;
+
+/** One description fetch at a time per IP: parallel only with two or more proxies. */
+export function descriptionConcurrency(proxies?: string[]): number {
+  const count = proxies?.filter((p) => p && p !== 'localhost').length ?? 0;
+  return Math.max(1, Math.min(count, MAX_DESCRIPTION_CONCURRENCY));
+}
+
 @SourcePlugin({
   site: Site.LINKEDIN,
   name: 'LinkedIn',
@@ -107,9 +116,25 @@ export class LinkedInService implements IScraper {
 
     // Fetch descriptions if requested
     if (input.linkedinFetchDescription) {
-      for (const job of jobList) {
+      await this.fetchDescriptions(descriptionClient, jobList, input);
+    }
+
+    return new JobResponseDto(jobList);
+  }
+
+  /**
+   * Fills descriptions in place. Each worker keeps the sequential pacing
+   * (one page, then a 3–7 s sleep). Parallel workers only run when there
+   * are several proxies, so they spread over different IPs. One page at a
+   * time from one IP took ~13 min per 100 jobs in production (2026-11-10).
+   */
+  private async fetchDescriptions(client: HttpClient, jobs: JobPostDto[], input: ScraperInputDto): Promise<void> {
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < jobs.length) {
+        const job = jobs[next++];
         try {
-          const description = await this.fetchDescription(descriptionClient, job.jobUrl, input.descriptionFormat);
+          const description = await this.fetchDescription(client, job.jobUrl, input.descriptionFormat);
           if (description) {
             job.description = description.text;
             job.jobLevel = description.jobLevel ?? job.jobLevel;
@@ -120,18 +145,15 @@ export class LinkedInService implements IScraper {
         } catch (err: any) {
           this.logger.warn(`Error fetching description for ${job.jobUrl}: ${err.message}`);
         } finally {
-          // Unconditional — must run on failure too, not just success. With
-          // retries disabled on descriptionClient (see above), a failing
-          // fetchDescription() now throws almost instantly instead of
-          // burning ~10s in retry backoff, so without this in a `finally`
-          // a run of 999s fires the next request within the same second —
-          // a much burstier pattern than what was actually verified to work.
+          // Unconditional: a failing fetch returns almost at once, so without
+          // this sleep a run of 999s would fire the next request within the
+          // same second, a much burstier pattern than the one verified to work.
           await randomSleep(this.delay * 1000, (this.delay + this.bandDelay) * 1000);
         }
       }
-    }
-
-    return new JobResponseDto(jobList);
+    };
+    const workers = Math.min(descriptionConcurrency(input.proxies), jobs.length);
+    await Promise.allSettled(Array.from({ length: workers }, () => worker()));
   }
 
   private buildSearchParams(input: ScraperInputDto, start: number): Record<string, string | number> {

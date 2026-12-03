@@ -8,6 +8,7 @@ import { extractSalary, convertToAnnual, inferJobTypes } from '@ever-jobs/common
 import { ConfigService } from '@nestjs/config';
 import { PluginRegistry, CircuitBreakerInterceptor } from '@ever-jobs/plugin';
 import { MetricsService } from '../metrics/metrics.service';
+import { resolveProxies } from './proxy-policy';
 
 /**
  * Central orchestration service for job searching.
@@ -104,10 +105,10 @@ export class JobsService implements OnModuleInit {
 
         // DEFAULT_PROXIES (config.proxy.defaults) is a fallback pool used
         // only when the caller didn't specify its own `proxies` for this
-        // request — sites that already work unproxied (the vast majority)
-        // aren't forced through it just because it's configured.
-        const proxyDefaults: string[] = this.configService.get('proxy')?.defaults ?? [];
-        const proxies = input.proxies?.length ? input.proxies : (proxyDefaults.length ? proxyDefaults : undefined);
+        // request; DEFAULT_PROXY_SITES limits it to the sites that need it
+        // (Spec 5036, see proxy-policy.ts).
+        const proxyConfig = this.configService.get('proxy');
+        const proxies = resolveProxies(site, input.proxies, proxyConfig?.defaults ?? [], proxyConfig?.sites ?? []);
 
         const scraperInput = new ScraperInputDto({
           ...input,

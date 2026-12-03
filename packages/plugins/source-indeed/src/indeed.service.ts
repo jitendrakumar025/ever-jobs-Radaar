@@ -20,6 +20,9 @@ import {
 } from '@ever-jobs/models';
 import {
   IndeedException,
+  EmbeddedAtsUrlResolver,
+  createHttpClient,
+  embeddedAtsJob,
   markdownConverter,
   plainConverter,
   extractEmails,
@@ -59,6 +62,7 @@ export class IndeedService implements IScraper {
     try {
       const graphqlJobs = await this.scrapeWithGraphQL(input, resultsWanted);
       if (graphqlJobs.length > 0) {
+        await this.resolveEmbeddedApplyLinks(graphqlJobs);
         return new JobResponseDto(graphqlJobs);
       }
       this.logger.log('Indeed GraphQL scrape returned zero results, falling back to HTML scrape');
@@ -149,6 +153,34 @@ export class IndeedService implements IScraper {
     }
 
     return jobList;
+  }
+
+  /**
+   * Spec 5037: an employer link (`viewJobUrl`) on a Greenhouse or Ashby board
+   * embedded in the company's own site (`?gh_jid=` / `?ashby_jid=`) becomes
+   * the ATS's own job link when the board can be confirmed through the ATS's
+   * public API. One resolver per scrape: at most three reads per company host.
+   */
+  private async resolveEmbeddedApplyLinks(jobs: JobPostDto[]): Promise<void> {
+    const pending = jobs.filter((job) => embeddedAtsJob(job.jobUrlDirect));
+    if (pending.length === 0) return;
+    // Public ATS APIs: no scraping proxy needed.
+    const client = createHttpClient({ requestTimeout: 15, retries: 0 });
+    const resolver = new EmbeddedAtsUrlResolver(async (url) => {
+      const res = await client.get(url, { validateStatus: () => true });
+      return { status: res.status, data: res.data };
+    });
+    let resolved = 0;
+    for (const job of pending) {
+      try {
+        const direct = await resolver.resolve(job.jobUrlDirect!);
+        if (direct !== job.jobUrlDirect) resolved++;
+        job.jobUrlDirect = direct;
+      } catch (err: any) {
+        this.logger.warn(`Indeed: embedded ATS link not resolved for ${job.jobUrlDirect}: ${err.message}`);
+      }
+    }
+    this.logger.log(`Indeed: ${resolved} of ${pending.length} embedded Greenhouse/Ashby links resolved to the ATS`);
   }
 
   /**

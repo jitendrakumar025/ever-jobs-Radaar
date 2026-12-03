@@ -36,7 +36,11 @@ export function createFakeDb() {
       return {
         async createIndex(keys: any) { indexes.set(name, [...(indexes.get(name) || []), keys]); },
         async indexes() { return indexes.get(name) || []; },
-        async insertOne(row: any) { rows.push(clone(row)); return {}; },
+        async insertOne(row: any) {
+          // Like MongoDB: a second document with the same _id is a duplicate-key error.
+          if (row._id !== undefined && rows.some(r => same(r._id, row._id))) throw Object.assign(new Error('E11000 duplicate key error'), { code: 11000 });
+          rows.push(clone(row)); return {};
+        },
         async findOne(filter: any) { const row = rows.find(r => matches(r, filter)); return row ? clone(row) : null; },
         async updateOne(filter: any, update: any) {
           const row = rows.find(r => matches(r, filter));
